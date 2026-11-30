@@ -206,6 +206,7 @@ export default function ChatView({
   const [isLinkedLocal, setIsLinkedLocal] = useState(Boolean(friendPhone && friendPhone.trim().length > 0));
   const [activeActionId, setActiveActionId] = useState<string | null>(null);
   const navLockRef = useRef(false);
+  const isComputingSharedRef = useRef(false);
 
   const runGuardedNav = (actionId: string, fn: () => void) => {
     fn();
@@ -1075,6 +1076,8 @@ export default function ChatView({
       setIsFriendDataLoaded(true);
       return;
     }
+    if (isComputingSharedRef.current) return;
+    isComputingSharedRef.current = true;
 
     try {
       const cleanFriendName = displayTitle.trim().toLowerCase();
@@ -1244,9 +1247,26 @@ export default function ChatView({
         timestamp: Date.now(),
       });
     } finally {
+      isComputingSharedRef.current = false;
       setIsFriendDataLoaded(true);
     }
-  }, [isGroup, displayTitle, displayPhone, friendId, matchedContact, otherMember, tripId, user?.id, profile?.id, currentUserId, currentUserName, currentUserPhone]);
+  }, [
+    isGroup,
+    displayTitle,
+    displayPhone,
+    friendId,
+    matchedContact?.profileId,
+    matchedContact?.cleanPhone,
+    matchedContact?.netBalancePaise,
+    otherMember?.profile_id,
+    otherMember?.phone_number,
+    tripId,
+    user?.id,
+    profile?.id,
+    currentUserId,
+    currentUserName,
+    currentUserPhone,
+  ]);
 
   useEffect(() => {
     let isMounted = true;
