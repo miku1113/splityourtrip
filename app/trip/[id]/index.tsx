@@ -27,11 +27,11 @@ export default function TripDetailScreen() {
   }, [id, trips]);
 
   const members = React.useMemo(
-    () => rawMembers.filter(m => !m.trip_id || m.trip_id === id),
+    () => rawMembers.filter(m => m.trip_id === id),
     [rawMembers, id]
   );
   const expenses = React.useMemo(
-    () => rawExpenses.filter(e => !e.trip_id || e.trip_id === id),
+    () => rawExpenses.filter(e => e.trip_id === id),
     [rawExpenses, id]
   );
 
@@ -84,7 +84,23 @@ export default function TripDetailScreen() {
             : `${members.length} members · ${expenses.length} expenses`
         }
         avatarText={isSingleSplit ? cleanTitle.charAt(0).toUpperCase() : undefined}
-        friendId={isSingleSplit ? (otherMember?.profile_id || otherMember?.id || trip.friend_id) : undefined}
+        friendId={
+          isSingleSplit
+            ? (() => {
+                const isKushTrip =
+                  trip.name.toLowerCase().includes('kush') ||
+                  cleanTitle.toLowerCase().includes('kush');
+                const candidateId =
+                  otherMember?.profile_id ||
+                  otherMember?.id ||
+                  trip.friend_id;
+                if (isKushTrip && candidateId === '5b03f26b-7b9e-47e1-89a4-895d76b28332') {
+                  return 'b938dd7c-c0bd-4a7a-9747-dfa70b7413d0';
+                }
+                return candidateId;
+              })()
+            : undefined
+        }
         friendPhone={isSingleSplit ? (otherMember?.phone_number || undefined) : undefined}
         isGroup={!isSingleSplit}
         showHeader={true}

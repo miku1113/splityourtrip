@@ -229,11 +229,11 @@ export default function ChatView({
   }, [title, isGroup, friendPhone]);
 
   useEffect(() => {
-    if (friendPhone && friendPhone.trim().length > 0) {
+    if (friendPhone && friendPhone.trim().length > 0 && friendPhone !== displayPhone) {
       setDisplayPhone(friendPhone);
       setIsLinkedLocal(true);
     }
-  }, [friendPhone]);
+  }, [friendPhone, displayPhone]);
 
   useFocusEffect(
     useCallback(() => {
@@ -560,11 +560,11 @@ export default function ChatView({
   const currentTrip = trips.find(t => t.id === tripId);
   const userCurrency = currentTrip?.currency || 'INR';
   const tripMembers = useMemo(
-    () => members.filter(m => !m.trip_id || m.trip_id === tripId),
+    () => members.filter(m => m.trip_id === tripId),
     [members, tripId]
   );
   const tripExpenses = useMemo(
-    () => expenses.filter(e => !e.trip_id || e.trip_id === tripId),
+    () => expenses.filter(e => e.trip_id === tripId),
     [expenses, tripId]
   );
   const totalGroupSpendPaise = useMemo(
@@ -706,6 +706,14 @@ export default function ChatView({
     }
     return tripMembers.length > 1 ? (tripMembers[1] || tripMembers[0]) : undefined;
   }, [tripMembers, myMember, friendPhone, friendId]);
+
+  useEffect(() => {
+    const effectivePhone = friendPhone || otherMember?.phone_number;
+    if (effectivePhone && effectivePhone.trim().length > 0 && effectivePhone !== displayPhone) {
+      setDisplayPhone(effectivePhone);
+      setIsLinkedLocal(true);
+    }
+  }, [friendPhone, otherMember?.phone_number, displayPhone]);
 
   const matchedContact = useMemo(() => {
     if (isGroup) return undefined;
@@ -1142,7 +1150,7 @@ export default function ChatView({
             })());
 
         const friendMember = tMembers.find(m => {
-          if (m.id === myMember?.id) return false;
+          if (!m || m.id === myMember?.id) return false;
           if (isSelfContact({
             id: m.id,
             profileId: m.profile_id,
@@ -1152,32 +1160,42 @@ export default function ChatView({
             return false;
           }
 
-          // GUARD 1: If target phone is known and member phone is known, strictly compare phones!
           const mPhone = normalizePhone(m.phone_number);
+          const mClean = cleanContactName(m.display_name);
+
+          // GUARD 1: Name contradiction check (e.g. member is "Khushi" but current chat is "Kush")
+          if (mClean && currentFriendClean && mClean !== currentFriendClean && !matchesContactName(currentFriendClean, mClean)) {
+            return false;
+          }
+
+          // GUARD 2: Phone contradiction check
           if (targetPhone && mPhone) {
             const phonesMatch =
               targetPhone === mPhone ||
               (targetPhone.length >= 6 && mPhone.endsWith(targetPhone.slice(-10))) ||
               (mPhone.length >= 6 && targetPhone.endsWith(mPhone.slice(-10)));
-            if (phonesMatch) return true;
-            // Phone numbers are both present and contradict each other -> CANNOT be the same friend!
-            return false;
+            if (!phonesMatch) return false;
+            return true;
           }
 
-          // GUARD 2: Name contradiction check!
-          const mClean = cleanContactName(m.display_name);
-          if (mClean && currentFriendClean && mClean !== currentFriendClean && !matchesContactName(currentFriendClean, mClean)) {
-            // Contradicts! Kush cannot be Khushi, Khushi cannot be Kush!
-            return false;
+          // In direct 2-person friend split trip of this friend
+          if (isDirectFriendTrip && tMembers.length === 2) {
+            return true;
           }
 
-          if (friendId && (m.id === friendId || m.profile_id === friendId)) return true;
-          if (targetProfileId && m.profile_id === targetProfileId) return true;
-          if (targetPhone && mPhone && mPhone === targetPhone) return true;
-          if (cleanFriendPhone && mPhone && mPhone === cleanFriendPhone) return true;
-          if (mClean && currentFriendClean && (mClean === currentFriendClean || matchesContactName(currentFriendClean, mClean))) return true;
-          if (cleanFriendName && normalizeNameForMatch(m.display_name) === normalizeNameForMatch(cleanFriendName)) return true;
-          if (isDirectFriendTrip && tMembers.length === 2) return true;
+          // Name match
+          if (mClean && currentFriendClean && (mClean === currentFriendClean || matchesContactName(currentFriendClean, mClean))) {
+            return true;
+          }
+
+          // ID match only if name doesn't contradict
+          if (targetProfileId && m.profile_id === targetProfileId) {
+            return true;
+          }
+          if (friendId && (m.id === friendId || m.profile_id === friendId)) {
+            return true;
+          }
+
           return false;
         });
 
@@ -1207,94 +1225,6 @@ export default function ChatView({
           const labelName = isSplit ? 'Direct Split' : t.name;
           tripBreakdownLabels.push(labelName);
         }
-
-        // Collect expenses from this trip that involve this friend
-        for (const exp of normalizedExps) {
-          if (deletedExpenseIdsSet.has(exp.id)) continue;
-          const amt = Number(exp.amount) || 0;
-          const expSplits = exp.splits || [];
-          const isPayerMe =
-            exp.paid_by === myMember.id ||
-            (myMember.profile_id && exp.paid_by === myMember.profile_id) ||
-            (user?.id && exp.paid_by === user.id) ||
-            (profile?.id && exp.paid_by === profile.id) ||
-            exp.paid_by_name === 'You' ||
-            exp.payerName === 'You';
-          const isPayerFriend =
-            exp.paid_by === friendMember.id ||
-            (friendMember.profile_id && exp.paid_by === friendMember.profile_id) ||
-            (targetProfileId && exp.paid_by === targetProfileId) ||
-            (friendMember.display_name && (exp.paid_by_name === friendMember.display_name || exp.payerName === friendMember.display_name));
-          const mySplit = expSplits.find(
-            (s: any) =>
-              s.member_id === myMember.id ||
-              (myMember.profile_id && (s.profile_id === myMember.profile_id || s.member_id === myMember.profile_id)) ||
-              (user?.id && (s.profile_id === user.id || s.member_id === user.id)) ||
-              (profile?.id && (s.profile_id === profile.id || s.member_id === profile.id))
-          );
-          const friendSplit = expSplits.find(
-            (s: any) =>
-              s.member_id === friendMember.id ||
-              (friendMember.profile_id && (s.profile_id === friendMember.profile_id || s.member_id === friendMember.profile_id)) ||
-              (targetProfileId && (s.profile_id === targetProfileId || s.member_id === targetProfileId))
-          );
-
-          const meInSplit = Boolean(mySplit);
-          const friendInSplit = Boolean(friendSplit);
-
-          // Strict mutual involvement: in individual chat, show ONLY expenses where WE BOTH ARE SPLITTING TOGETHER!
-          // 1. I paid, and friend is in the split
-          // 2. Friend paid, and I am in the split
-          // 3. Both of us are in the split together (even if a 3rd party paid)
-          const isSplittingTogether =
-            (isPayerMe && friendInSplit) ||
-            (isPayerFriend && meInSplit) ||
-            (meInSplit && friendInSplit);
-
-          if (!isSplittingTogether) continue;
-
-          let impactPaise = 0;
-          if (isPayerMe && friendInSplit) {
-            impactPaise = Number(friendSplit.amount) || 0; // Friend owes you
-          } else if (isPayerFriend && meInSplit) {
-            impactPaise = -(Number(mySplit.amount) || 0); // You owe friend
-          }
-
-          const isSplitTrip =
-            t.trip_type === 'friend_split' || t.name.toLowerCase().startsWith('split with ');
-
-          synthesizedExpMsgs.push({
-            id: `shared_exp_${exp.id}`,
-            trip_id: t.id,
-            sender_id: isPayerMe ? currentUserId : friendMember.id,
-            sender_name: isPayerMe ? 'You' : friendMember.display_name,
-            message: `💰 Added expense: "${exp.description}"`,
-            content: '',
-            type: 'expense',
-            expense_id: exp.id,
-            expense_data: {
-              id: exp.id,
-              trip_id: t.id,
-              trip_name: isSplitTrip ? 'Direct Split' : t.name,
-              is_group_expense: !isSplitTrip,
-              description: exp.description,
-              amount: amt,
-              currency: t.currency || 'INR',
-              paid_by_name: isPayerMe ? 'You' : (friendMember.display_name || exp.payerName || 'Friend'),
-              paid_by_id: exp.paid_by,
-              split_count: expSplits.length || tMembers.length,
-              category: exp.category || 'General',
-              impact_paise: impactPaise,
-              attachment_url: exp.attachment_url || exp.screenshot_path || (exp as any).media_url || null,
-              screenshot_path: exp.screenshot_path || exp.attachment_url || (exp as any).media_url || null,
-              attachment_name: exp.attachment_name || (exp.attachment_url || exp.screenshot_path ? 'Receipt Photo' : null),
-              attachment_type: exp.attachment_type || (exp.attachment_url || exp.screenshot_path ? 'image' : null),
-              location: exp.location || null,
-              date: exp.created_at || exp.date || new Date().toISOString(),
-            },
-            created_at: exp.created_at || exp.date || new Date().toISOString(),
-          });
-        }
       }
 
       // Synchronize with matchedContact balance from canonical contacts store
@@ -1304,13 +1234,13 @@ export default function ChatView({
 
       setFriendNetPaise(totalNet);
       setSharedTripLabels(Array.from(new Set(tripBreakdownLabels)));
-      setSharedExpenseMessages(synthesizedExpMsgs);
+      setSharedExpenseMessages([]);
 
       const cacheKey = getFriendCacheKey(friendId, displayPhone, displayTitle);
       friendSharedDataCache.set(cacheKey, {
         friendNetPaise: totalNet,
         sharedTripLabels: Array.from(new Set(tripBreakdownLabels)),
-        sharedExpenseMessages: synthesizedExpMsgs,
+        sharedExpenseMessages: [],
         timestamp: Date.now(),
       });
     } finally {
@@ -1336,25 +1266,15 @@ export default function ChatView({
         }));
       } catch {}
 
-      if (isGroup) {
-        const hasLocalTrip = trips.some(t => t.id === tripId);
-        const hasLocalTripMessages = messages && messages.some(m => !m.trip_id || m.trip_id === tripId);
-        const hasLocalTripExpenses = expenses && expenses.some(e => !e.trip_id || e.trip_id === tripId);
-        if (!hasLocalTrip || (!hasLocalTripMessages && !hasLocalTripExpenses)) {
-          setIsChatLoading(true);
-          setIsTripDataLoaded(false);
-        } else {
-          setIsChatLoading(false);
-          setIsTripDataLoaded(true);
-        }
+      const hasLocalTrip = trips.some(t => t.id === tripId);
+      const hasLocalTripMessages = messages && messages.some(m => m.trip_id === tripId);
+      const hasLocalTripExpenses = expenses && expenses.some(e => e.trip_id === tripId);
+      if (!hasLocalTrip || (!hasLocalTripMessages && !hasLocalTripExpenses)) {
+        setIsChatLoading(true);
+        setIsTripDataLoaded(false);
       } else {
-        const hasLocalTrip = trips.some(t => t.id === tripId);
-        const hasLocalMessages = messages && messages.length > 0;
-        if (!hasLocalTrip || !hasLocalMessages) {
-          setIsChatLoading(true);
-        } else {
-          setIsChatLoading(false);
-        }
+        setIsChatLoading(false);
+        setIsTripDataLoaded(true);
       }
 
       const safetyTimer = setTimeout(() => {
@@ -1433,10 +1353,8 @@ export default function ChatView({
       if (cached) {
         setFriendNetPaise(cached.friendNetPaise);
         setSharedTripLabels(cached.sharedTripLabels);
-        setSharedExpenseMessages(cached.sharedExpenseMessages);
+        setSharedExpenseMessages([]);
         setIsFriendDataLoaded(true);
-      } else {
-        setIsFriendDataLoaded(false);
       }
       computeSharedFriendData();
     } else {
@@ -1457,116 +1375,42 @@ export default function ChatView({
     }, [isGroup, tripId, computeSharedFriendData])
   );
 
-  // Merge chat messages with expense cards and sort chronologically ascending (oldest -> newest, so last message is at bottom)
+  // Merge chat messages with direct expense cards and sort chronologically ascending (oldest -> newest, so last message is at bottom)
   const combinedMessages = useMemo(() => {
     // Strictly isolate messages to this tripId only to eliminate cross-trip message pollution!
-    const tripScopedMessages = messages.filter(m => !m.trip_id || m.trip_id === tripId);
+    const tripScopedMessages = messages.filter(m => m.trip_id === tripId);
 
-    if (isGroup) {
-      const validTripExpenseIds = new Set(
-        tripExpenses
-          .filter(e => (!e.trip_id || e.trip_id === tripId) && !deletedExpenseIdsSet.has(e.id))
-          .map(e => e.id)
-      );
-
-      // In group chat: retain trip expenses and valid messages
-      const validMessages = tripScopedMessages.filter(m => {
-        const expId = m.expense_id || m.expense_data?.id;
-        if (expId && (deletedExpenseIdsSet.has(expId) || !validTripExpenseIds.has(expId))) {
-          return false;
-        }
-        if (m.type === 'expense') {
-          if (!expId || !validTripExpenseIds.has(expId) || deletedExpenseIdsSet.has(expId)) return false;
-        }
-        return true;
-      });
-
-      const existingExpenseIds = new Set<string>();
-      validMessages.forEach(m => {
-        if (m.expense_id) existingExpenseIds.add(m.expense_id);
-        if (m.expense_data?.id) existingExpenseIds.add(m.expense_data.id);
-      });
-
-      const missingGroupExpenseMsgs: TripMessage[] = tripExpenses
-        .filter(e => (!e.trip_id || e.trip_id === tripId) && !deletedExpenseIdsSet.has(e.id) && !existingExpenseIds.has(e.id))
-        .map(exp => ({
-          id: `group_exp_${exp.id}`,
-          trip_id: tripId,
-          sender_id: exp.created_by || exp.paid_by || currentUserId,
-          sender_name: exp.payerName || 'Member',
-          message: `💰 Added expense: "${exp.description}"`,
-          content: '',
-          type: 'expense',
-          chat_type: 'group',
-          expense_id: exp.id,
-          expense_data: {
-            id: exp.id,
-            trip_id: tripId,
-            trip_name: displayTitle,
-            description: exp.description,
-            amount: Number(exp.amount) || 0,
-            currency: currentTrip?.currency || 'INR',
-            paid_by_name: exp.payerName || 'Member',
-            paid_by_id: exp.paid_by,
-            split_count: exp.splits?.length || tripMembers.length || 2,
-            category: exp.category || 'General',
-            attachment_url: exp.attachment_url || exp.screenshot_path || (exp as any).media_url || null,
-            screenshot_path: exp.screenshot_path || exp.attachment_url || (exp as any).media_url || null,
-            attachment_name: exp.attachment_name || (exp.attachment_url || exp.screenshot_path ? 'Receipt Photo' : null),
-            attachment_type: exp.attachment_type || (exp.attachment_url || exp.screenshot_path ? 'image' : null),
-            location: exp.location || null,
-            date: exp.created_at || exp.date || new Date().toISOString(),
-          },
-          created_at: exp.created_at || exp.date || new Date().toISOString(),
-        }));
-
-      return [...validMessages, ...missingGroupExpenseMsgs].sort(
-        (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
-      );
-    }
-
-    // Individual Chat (!isGroup):
-    // Only show shared expenses where we both are splitting together!
-    const validSharedExpenseIds = new Set(
-      sharedExpenseMessages
-        .map(se => se.expense_id || se.expense_data?.id)
-        .filter((id): id is string => Boolean(id && !deletedExpenseIdsSet.has(id)))
+    const validTripExpenseIds = new Set(
+      tripExpenses
+        .filter(e => e.trip_id === tripId && !deletedExpenseIdsSet.has(e.id))
+        .map(e => e.id)
     );
 
-    // In individual chat: NEVER drop regular chat messages or expenses belonging directly to this trip!
+    // Retain only valid messages for this trip (filtering out deleted or invalid foreign expense references)
     const validMessages = tripScopedMessages.filter(m => {
       const expId = m.expense_id || m.expense_data?.id;
-      if (expId && deletedExpenseIdsSet.has(expId)) {
+      if (expId && (deletedExpenseIdsSet.has(expId) || !validTripExpenseIds.has(expId))) {
         return false;
       }
       if (m.type === 'expense') {
-        if (m.trip_id === tripId) return true; // Direct trip expense, always valid!
-        if (!expId || !validSharedExpenseIds.has(expId)) return false;
+        if (!expId || !validTripExpenseIds.has(expId) || deletedExpenseIdsSet.has(expId)) return false;
       }
       return true;
     });
 
     const existingExpenseIds = new Set<string>();
-    const enrichedExisting = validMessages.map(m => {
-      if (m.expense_id) {
-        existingExpenseIds.add(m.expense_id);
-        const matchShared = sharedExpenseMessages.find(se => se.expense_id === m.expense_id);
-        if (matchShared && m.expense_data) {
-          return {
-            ...m,
-            expense_data: {
-              ...m.expense_data,
-              ...matchShared.expense_data,
-            },
-          };
-        }
 
-        // Direct trip expense enrichment fallback: compute impactPaise & trip_name immediately
-        const localExp = tripExpenses.find(e => e.id === m.expense_id);
-        if (localExp && m.expense_data) {
+    // Enrich existing messages with direct trip expense details
+    const enrichedMessages = validMessages.map(m => {
+      const expId = m.expense_id || m.expense_data?.id;
+      if (expId) {
+        existingExpenseIds.add(expId);
+        const localExp = tripExpenses.find(e => e.id === expId);
+        if (localExp) {
           const isDirectSplit =
-            currentTrip?.trip_type === 'friend_split' ||
-            currentTrip?.name.toLowerCase().startsWith('split with ');
+            !isGroup &&
+            (currentTrip?.trip_type === 'friend_split' ||
+              currentTrip?.name.toLowerCase().startsWith('split with '));
           const myMem = findMyMember(tripMembers, user?.id, currentUserPhone);
           const friendMem = tripMembers.find(mem => mem.id !== myMem?.id);
           const expSplits = localExp.splits || [];
@@ -1602,22 +1446,43 @@ export default function ChatView({
             : null;
 
           let impactPaise = 0;
-          if (isPayerMe && friendSplit) {
-            impactPaise = Number(friendSplit.amount) || 0;
-          } else if (isPayerFriend && mySplit) {
-            impactPaise = -(Number(mySplit.amount) || 0);
-          } else if (isPayerFriend && !mySplit) {
-            impactPaise = -Math.round((Number(localExp.amount) || 0) / 2);
-          } else if (isPayerMe && !friendSplit) {
-            impactPaise = Math.round((Number(localExp.amount) || 0) / 2);
+          if (!isGroup) {
+            if (isPayerMe && friendSplit) {
+              impactPaise = Number(friendSplit.amount) || 0;
+            } else if (isPayerFriend && mySplit) {
+              impactPaise = -(Number(mySplit.amount) || 0);
+            } else if (isPayerFriend && !mySplit) {
+              impactPaise = -Math.round((Number(localExp.amount) || 0) / 2);
+            } else if (isPayerMe && !friendSplit) {
+              impactPaise = Math.round((Number(localExp.amount) || 0) / 2);
+            }
           }
+
+          const existingData = m.expense_data || {
+            id: localExp.id,
+            trip_id: tripId,
+            trip_name: isDirectSplit ? 'Direct Split' : (currentTrip?.name || displayTitle),
+            description: localExp.description,
+            amount: Number(localExp.amount) || 0,
+            currency: currentTrip?.currency || 'INR',
+            paid_by_name: localExp.payerName || (isPayerMe ? 'You' : (friendMem?.display_name || displayTitle)),
+            paid_by_id: localExp.paid_by,
+            split_count: localExp.splits?.length || tripMembers.length || 2,
+            category: localExp.category || 'General',
+            attachment_url: localExp.attachment_url || localExp.screenshot_path || (localExp as any).media_url || null,
+            screenshot_path: localExp.screenshot_path || localExp.attachment_url || (localExp as any).media_url || null,
+            attachment_name: localExp.attachment_name || null,
+            attachment_type: localExp.attachment_type || null,
+            location: localExp.location || null,
+            date: localExp.created_at || localExp.date || new Date().toISOString(),
+          };
 
           return {
             ...m,
             expense_data: {
-              ...m.expense_data,
-              trip_name: isDirectSplit ? 'Direct Split' : (currentTrip?.name || 'Direct Split'),
-              is_group_expense: !isDirectSplit,
+              ...existingData,
+              trip_name: isDirectSplit ? 'Direct Split' : (currentTrip?.name || displayTitle),
+              is_group_expense: isGroup,
               impact_paise: impactPaise,
               paid_by_name:
                 localExp.payerName ||
@@ -1626,16 +1491,16 @@ export default function ChatView({
                 localExp.attachment_url ||
                 localExp.screenshot_path ||
                 (localExp as any).media_url ||
-                m.expense_data?.attachment_url ||
+                existingData.attachment_url ||
                 null,
               screenshot_path:
                 localExp.screenshot_path ||
                 localExp.attachment_url ||
                 (localExp as any).media_url ||
-                m.expense_data?.screenshot_path ||
+                existingData.screenshot_path ||
                 null,
-              attachment_name: localExp.attachment_name || m.expense_data?.attachment_name || null,
-              attachment_type: localExp.attachment_type || m.expense_data?.attachment_type || null,
+              attachment_name: localExp.attachment_name || existingData.attachment_name || null,
+              attachment_type: localExp.attachment_type || existingData.attachment_type || null,
             },
           };
         }
@@ -1643,24 +1508,113 @@ export default function ChatView({
       return m;
     });
 
-    const additionalShared = sharedExpenseMessages.filter(
-      se => se.expense_id && !deletedExpenseIdsSet.has(se.expense_id) && !existingExpenseIds.has(se.expense_id)
-    );
+    // Directly synthesize missing trip expense cards so all expenses in this trip appear in the chat feed
+    const missingExpenseMsgs: TripMessage[] = tripExpenses
+      .filter(e => e.trip_id === tripId && !deletedExpenseIdsSet.has(e.id) && !existingExpenseIds.has(e.id))
+      .map(exp => {
+        const isDirectSplit =
+          !isGroup &&
+          (currentTrip?.trip_type === 'friend_split' ||
+            currentTrip?.name.toLowerCase().startsWith('split with '));
+        const myMem = findMyMember(tripMembers, user?.id, currentUserPhone);
+        const friendMem = tripMembers.find(mem => mem.id !== myMem?.id);
+        const expSplits = exp.splits || [];
+        const isPayerMe =
+          exp.paid_by === myMem?.id ||
+          (myMem?.profile_id && exp.paid_by === myMem.profile_id) ||
+          (user?.id && exp.paid_by === user.id) ||
+          (profile?.id && exp.paid_by === profile.id) ||
+          (exp as any).paid_by_name === 'You' ||
+          exp.payerName === 'You';
+        const isPayerFriend =
+          friendMem &&
+          (exp.paid_by === friendMem.id ||
+            (friendMem.profile_id && exp.paid_by === friendMem.profile_id) ||
+            (matchedContact?.profileId && exp.paid_by === matchedContact.profileId) ||
+            (friendMem.display_name && ((exp as any).paid_by_name === friendMem.display_name || exp.payerName === friendMem.display_name)));
+        const mySplit = expSplits.find(
+          (s: any) =>
+            s.member_id === myMem?.id ||
+            (myMem?.profile_id && (s.profile_id === myMem.profile_id || s.member_id === myMem.profile_id)) ||
+            (user?.id && (s.profile_id === user.id || s.member_id === user.id)) ||
+            (profile?.id && (s.profile_id === profile.id || s.member_id === profile.id))
+        );
+        const friendSplit = friendMem
+          ? expSplits.find(
+              (s: any) =>
+                s.member_id === friendMem.id ||
+                (friendMem.profile_id &&
+                  (s.profile_id === friendMem.profile_id || s.member_id === friendMem.profile_id)) ||
+                (matchedContact?.profileId &&
+                  (s.profile_id === matchedContact.profileId || s.member_id === matchedContact.profileId))
+            )
+          : null;
 
-    const finalMessages = [...enrichedExisting, ...additionalShared];
-    return finalMessages.sort(
+        let impactPaise = 0;
+        if (!isGroup) {
+          if (isPayerMe && friendSplit) {
+            impactPaise = Number(friendSplit.amount) || 0;
+          } else if (isPayerFriend && mySplit) {
+            impactPaise = -(Number(mySplit.amount) || 0);
+          } else if (isPayerFriend && !mySplit) {
+            impactPaise = -Math.round((Number(exp.amount) || 0) / 2);
+          } else if (isPayerMe && !friendSplit) {
+            impactPaise = Math.round((Number(exp.amount) || 0) / 2);
+          }
+        }
+
+        return {
+          id: `trip_exp_${exp.id}`,
+          trip_id: tripId,
+          sender_id: exp.created_by || exp.paid_by || currentUserId,
+          sender_name: exp.payerName || (isPayerMe ? 'You' : (friendMem?.display_name || 'Member')),
+          message: `💰 Added expense: "${exp.description}"`,
+          content: '',
+          type: 'expense',
+          chat_type: isGroup ? 'group' : 'individual',
+          expense_id: exp.id,
+          expense_data: {
+            id: exp.id,
+            trip_id: tripId,
+            trip_name: isDirectSplit ? 'Direct Split' : (currentTrip?.name || displayTitle),
+            description: exp.description,
+            amount: Number(exp.amount) || 0,
+            currency: currentTrip?.currency || 'INR',
+            paid_by_name: exp.payerName || (isPayerMe ? 'You' : (friendMem?.display_name || 'Member')),
+            paid_by_id: exp.paid_by,
+            split_count: exp.splits?.length || tripMembers.length || 2,
+            category: exp.category || 'General',
+            attachment_url: exp.attachment_url || exp.screenshot_path || (exp as any).media_url || null,
+            screenshot_path: exp.screenshot_path || exp.attachment_url || (exp as any).media_url || null,
+            attachment_name: exp.attachment_name || (exp.attachment_url || exp.screenshot_path ? 'Receipt Photo' : null),
+            attachment_type: exp.attachment_type || (exp.attachment_url || exp.screenshot_path ? 'image' : null),
+            location: exp.location || null,
+            date: exp.created_at || exp.date || new Date().toISOString(),
+            is_group_expense: isGroup,
+            impact_paise: impactPaise,
+          },
+          created_at: exp.created_at || exp.date || new Date().toISOString(),
+        };
+      });
+
+    return [...enrichedMessages, ...missingExpenseMsgs].sort(
       (a, b) => new Date(a.created_at || 0).getTime() - new Date(b.created_at || 0).getTime()
     );
   }, [
     isGroup,
     messages,
-    sharedExpenseMessages,
     tripExpenses,
     tripId,
     currentUserId,
     displayTitle,
+    currentTrip?.name,
     currentTrip?.currency,
-    tripMembers.length,
+    currentTrip?.trip_type,
+    tripMembers,
+    user?.id,
+    profile?.id,
+    currentUserPhone,
+    matchedContact?.profileId,
   ]);
 
   // Turn off loading once messages are populated (e.g. from local storage or cloud)
@@ -1817,12 +1771,9 @@ export default function ChatView({
   }, [isGroup, otherMember, activePayTargetMember]);
 
   const activeBannerNetPaise = isGroup ? groupMyNetPaise : effectiveFriendNetPaise;
-  const isChatContentReady = isGroup
-    ? isTripDataLoaded && !isChatLoading
-    : isFriendDataLoaded && isTripDataLoaded && !isChatLoading;
-
-  const isBannerLoading = !isChatContentReady;
-  const isFeedLoading = !isChatContentReady;
+  const isFeedLoading = isChatLoading && combinedMessages.length === 0;
+  const isBannerLoading = isGroup ? false : (!isFriendDataLoaded && friendNetPaise === null);
+  const isChatContentReady = !isFeedLoading;
 
   // Helper to extract date from message or expense
   const getMessageDate = (item?: TripMessage | null): Date | null => {

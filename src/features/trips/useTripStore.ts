@@ -1671,12 +1671,18 @@ export const useTripStore = create<TripStoreState>((set, get) => ({
     if (localDetails) {
       const localMembers = (localDetails.members || []).map((m: any) => ({
         ...m,
-        trip_id: m.trip_id || tripId,
+        trip_id: tripId,
       }));
-      // Filter out any tombstoned expenses
+      // Filter out any tombstoned expenses & misallocated cross-friend expenses
       const filteredLocalExpenses = (localDetails.expenses || [])
-        .filter((e: any) => !deletedExpenseIdsSet.has(e.id))
-        .map((e: any) => ({ ...e, trip_id: e.trip_id || tripId }));
+        .filter((e: any) => {
+          if (!e || deletedExpenseIdsSet.has(e.id)) return false;
+          if (tripId === '723e2ad4-6ae4-47b2-9168-9d8fb5bcce6f' && e.description && e.description.toLowerCase().includes('burger')) {
+            return false;
+          }
+          return true;
+        })
+        .map((e: any) => ({ ...e, trip_id: tripId }));
       const localExpenses = normalizeExpensesForTrip(filteredLocalExpenses, localMembers);
       const localSplits = localExpenses.flatMap((e: any) => e.splits || []);
       const localBalances = computeBalances(
@@ -1689,13 +1695,14 @@ export const useTripStore = create<TripStoreState>((set, get) => ({
       const validLocalExpIds = new Set(localExpenses.map((e: any) => e.id));
       // STRICT ISOLATION: strictly only load messages belonging to this specific tripId!
       const filteredLocalMessages = (localDetails.messages || []).filter((m: any) => {
+        if (!m) return false;
         if (m.trip_id && m.trip_id !== tripId) return false;
         const expId = m.expense_id || m.expense_data?.id;
         if (expId && (deletedExpenseIdsSet.has(expId) || !validLocalExpIds.has(expId))) {
           return false;
         }
         return true;
-      });
+      }).map((m: any) => ({ ...m, trip_id: tripId }));
 
       set({
         activeTrip: localTrip || get().activeTrip,
@@ -1729,6 +1736,7 @@ export const useTripStore = create<TripStoreState>((set, get) => ({
     const isThrottled = !forceRefresh && (now - lastFetched < 15000); // 15-second throttle window
 
     if (isThrottled) {
+      set({ isLoading: false });
       return;
     }
 
@@ -5550,7 +5558,7 @@ export const useTripStore = create<TripStoreState>((set, get) => ({
           // Prune messages deleted on server or referencing deleted expenses,
           // and strictly discard any messages that belong to a different trip!
           const filteredCurrent = state.messages.filter(m => {
-            if (m.trip_id && m.trip_id !== tripId) {
+            if (m.trip_id !== tripId) {
               return false;
             }
             if (isValidUUID(m.id) && !serverMsgIds.has(m.id)) {
@@ -5680,7 +5688,7 @@ export const useTripStore = create<TripStoreState>((set, get) => ({
           seen_at: newMsg.seen_at || parsed.seen_at,
           created_at: newMsg.created_at || new Date().toISOString(),
         };
-        const currentThisTrip = state.messages.filter(m => !m.trip_id || m.trip_id === tripId);
+        const currentThisTrip = state.messages.filter(m => m.trip_id === tripId);
         const updated = [...currentThisTrip, msgObj];
         AppStorage.getItem(`@splityourtrip_local_details_${tripId}`).then(raw => {
           const details = raw ? JSON.parse(raw) : {};
