@@ -1583,29 +1583,6 @@ export default function AddExpenseScreen() {
             );
           })}
         </View>
-
-        {/* Quick Save Splits Button */}
-        <TouchableOpacity
-          style={[
-            styles.saveSplitsDirectBtn,
-            { backgroundColor: colors.primary },
-            saving && styles.btnDisabled,
-          ]}
-          onPress={handleSaveExpense}
-          disabled={saving}
-          activeOpacity={0.8}
-        >
-          {saving ? (
-            <ActivityIndicator color={colors.textOnSilver || '#B5504F'} />
-          ) : (
-            <View style={styles.saveSplitsBtnContent}>
-              <Ionicons name="checkmark-done" size={16} color={colors.textOnSilver || '#B5504F'} />
-              <Text style={[styles.saveSplitsDirectBtnText, { color: colors.textOnSilver || '#B5504F' }]}>
-                {expenseId ? 'Save & Update Splits' : 'Save Splits'}
-              </Text>
-            </View>
-          )}
-        </TouchableOpacity>
       </View>
 
       {/* Budget Warning Banner */}

@@ -4,9 +4,17 @@ import android.app.Activity
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
+import androidx.core.app.Person
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import com.facebook.react.bridge.ActivityEventListener
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
@@ -19,6 +27,8 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 
@@ -28,16 +38,114 @@ class SplitOcrModule(private val reactContext: ReactApplicationContext) :
     companion object {
         const val NAME = "SplitOcr"
         const val PREFS_NAME = "SplitSharedData"
+        const val SHORTCUTS_META_PREFS = "SplitShareShortcutsMeta"
         const val KEY_IMAGE_URI = "shared_image_uri"
         const val KEY_SHARED_TEXT = "shared_text"
+        const val KEY_SHARE_MODE = "shared_mode"
+        const val KEY_SHORTCUT_ID = "shared_shortcut_id"
+        const val KEY_SHORTCUTS_META_JSON = "shortcuts_meta_json"
+        const val DIRECT_SHARE_CATEGORY = "com.splityourtrip.category.DIRECT_SHARE_TARGET"
 
         var sharedImageUri: String? = null
         var sharedText: String? = null
+        var sharedMode: String? = null
+        var sharedShortcutId: String? = null
         private var instance: SplitOcrModule? = null
 
-        fun notifySharedDataReceived(context: android.content.Context?, uri: String?, text: String?) {
+        fun handleIncomingShareIntent(context: android.content.Context?, intent: Intent?): Boolean {
+            if (intent == null) return false
+            val action = intent.action
+            val explicitShortcut = intent.getStringExtra(ShortcutManagerCompat.EXTRA_SHORTCUT_ID)
+                ?: intent.getStringExtra("android.intent.extra.shortcut.ID")
+                ?: intent.getStringExtra("share_shortcut_id")
+
+            if (Intent.ACTION_SEND != action && Intent.ACTION_SEND_MULTIPLE != action && explicitShortcut.isNullOrBlank()) {
+                return false
+            }
+
+            var uriStr: String? = null
+            var textStr: String? = intent.getStringExtra(Intent.EXTRA_TEXT)
+
+            // 1. Try single extra stream (Uri)
+            if (Intent.ACTION_SEND == action) {
+                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                uriStr = uri?.toString()
+            }
+
+            // 2. Try multiple extra stream (ArrayList<Uri>)
+            if (uriStr == null && Intent.ACTION_SEND_MULTIPLE == action) {
+                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                if (!list.isNullOrEmpty()) {
+                    uriStr = list[0]?.toString()
+                }
+            }
+
+            // 3. Try ClipData (Google Photos, GPay, PhonePe, Samsung Gallery)
+            if (uriStr == null && intent.clipData != null && intent.clipData!!.itemCount > 0) {
+                for (i in 0 until intent.clipData!!.itemCount) {
+                    val item = intent.clipData!!.getItemAt(i)
+                    val clipUri = item.uri
+                    if (clipUri != null) {
+                        uriStr = clipUri.toString()
+                        break
+                    }
+                }
+            }
+
+            // 4. Try intent.data (direct URI)
+            if (uriStr == null && intent.data != null) {
+                uriStr = intent.data?.toString()
+            }
+
+            // 5. Try shared text from ClipData
+            if (textStr == null && intent.clipData != null && intent.clipData!!.itemCount > 0) {
+                val itemText = intent.clipData!!.getItemAt(0).text
+                if (!itemText.isNullOrBlank()) {
+                    textStr = itemText.toString()
+                }
+            }
+
+            val componentClass = intent.component?.className ?: ""
+            val resolvedMode = when {
+                !explicitShortcut.isNullOrBlank() -> "instant_split"
+                componentClass.endsWith("ShareDirectSplitActivity") -> "instant_split"
+                !intent.getStringExtra("share_mode").isNullOrBlank() -> intent.getStringExtra("share_mode")
+                else -> "manual_review"
+            }
+
+            android.util.Log.d(
+                "SplitOcrModule",
+                "handleIncomingShareIntent: action=$action uri=$uriStr mode=$resolvedMode shortcut=$explicitShortcut component=$componentClass"
+            )
+
+            if (uriStr != null || textStr != null || !explicitShortcut.isNullOrBlank()) {
+                notifySharedDataReceived(context, uriStr, textStr, resolvedMode, explicitShortcut)
+                return true
+            }
+            return false
+        }
+
+        fun notifySharedDataReceived(
+            context: android.content.Context?,
+            uri: String?,
+            text: String?,
+            mode: String? = null,
+            shortcutId: String? = null
+        ) {
             sharedImageUri = uri
             sharedText = text
+            sharedMode = mode
+            sharedShortcutId = shortcutId
 
             if (context != null) {
                 try {
@@ -45,6 +153,8 @@ class SplitOcrModule(private val reactContext: ReactApplicationContext) :
                     prefs.edit()
                         .putString(KEY_IMAGE_URI, uri)
                         .putString(KEY_SHARED_TEXT, text)
+                        .putString(KEY_SHARE_MODE, mode)
+                        .putString(KEY_SHORTCUT_ID, shortcutId)
                         .apply()
                 } catch (e: Exception) {
                     android.util.Log.e("SplitOcrModule", "Error saving shared data to SharedPreferences", e)
@@ -57,10 +167,17 @@ class SplitOcrModule(private val reactContext: ReactApplicationContext) :
         fun clearSharedDataSync(context: android.content.Context?) {
             sharedImageUri = null
             sharedText = null
+            sharedMode = null
+            sharedShortcutId = null
             if (context != null) {
                 try {
                     val prefs = context.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-                    prefs.edit().clear().apply()
+                    prefs.edit()
+                        .remove(KEY_IMAGE_URI)
+                        .remove(KEY_SHARED_TEXT)
+                        .remove(KEY_SHARE_MODE)
+                        .remove(KEY_SHORTCUT_ID)
+                        .apply()
                 } catch (e: Exception) {
                     android.util.Log.e("SplitOcrModule", "Error clearing shared data in clearSharedDataSync", e)
                 }
@@ -76,11 +193,13 @@ class SplitOcrModule(private val reactContext: ReactApplicationContext) :
         instance = this
         reactContext.addActivityEventListener(this)
 
-        if (sharedImageUri == null && sharedText == null) {
+        if (sharedImageUri == null && sharedText == null && sharedShortcutId == null) {
             try {
                 val prefs = reactContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
                 sharedImageUri = prefs.getString(KEY_IMAGE_URI, null)
                 sharedText = prefs.getString(KEY_SHARED_TEXT, null)
+                sharedMode = prefs.getString(KEY_SHARE_MODE, null)
+                sharedShortcutId = prefs.getString(KEY_SHORTCUT_ID, null)
             } catch (e: Exception) {
                 android.util.Log.e("SplitOcrModule", "Error restoring shared data", e)
             }
@@ -89,7 +208,7 @@ class SplitOcrModule(private val reactContext: ReactApplicationContext) :
 
     override fun initialize() {
         super.initialize()
-        if (sharedImageUri != null || sharedText != null) {
+        if (sharedImageUri != null || sharedText != null || sharedShortcutId != null) {
             reactContext.runOnJSQueueThread {
                 sendSharedDataEvent()
             }
@@ -242,15 +361,51 @@ class SplitOcrModule(private val reactContext: ReactApplicationContext) :
     }
 
     private fun ensureSharedDataLoaded() {
-        if (sharedImageUri == null && sharedText == null) {
+        if (sharedImageUri == null && sharedText == null && sharedShortcutId == null) {
             try {
                 val prefs = reactContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
                 sharedImageUri = prefs.getString(KEY_IMAGE_URI, null)
                 sharedText = prefs.getString(KEY_SHARED_TEXT, null)
+                sharedMode = prefs.getString(KEY_SHARE_MODE, null)
+                sharedShortcutId = prefs.getString(KEY_SHORTCUT_ID, null)
             } catch (e: Exception) {
                 android.util.Log.e("SplitOcrModule", "Error reading SharedPreferences in ensureSharedDataLoaded", e)
             }
         }
+    }
+
+    private fun buildSharedDataMap(): WritableMap {
+        val map: WritableMap = Arguments.createMap()
+        map.putString("imageUri", sharedImageUri)
+        map.putString("sharedText", sharedText)
+        map.putString("shareMode", sharedMode)
+        map.putString("shortcutId", sharedShortcutId)
+
+        val sid = sharedShortcutId
+        if (!sid.isNullOrBlank()) {
+            try {
+                val metaPrefs = reactContext.getSharedPreferences(SHORTCUTS_META_PREFS, android.content.Context.MODE_PRIVATE)
+                val raw = metaPrefs.getString(KEY_SHORTCUTS_META_JSON, null)
+                if (!raw.isNullOrBlank()) {
+                    val arr = JSONArray(raw)
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        if (obj.optString("id") == sid) {
+                            map.putString("targetKind", obj.optString("kind").takeIf { it.isNotBlank() })
+                            map.putString("targetId", obj.optString("targetId").takeIf { it.isNotBlank() })
+                            map.putString("targetName", obj.optString("title").takeIf { it.isNotBlank() })
+                            map.putString("targetTripId", obj.optString("tripId").takeIf { it.isNotBlank() })
+                            map.putString("targetPhone", obj.optString("phone").takeIf { it.isNotBlank() })
+                            map.putString("targetProfileId", obj.optString("profileId").takeIf { it.isNotBlank() })
+                            break
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("SplitOcrModule", "Error reading shortcut metadata", e)
+            }
+        }
+        return map
     }
 
     @ReactMethod
@@ -268,23 +423,123 @@ class SplitOcrModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun getSharedData(promise: Promise) {
         ensureSharedDataLoaded()
-        val map: WritableMap = Arguments.createMap()
-        map.putString("imageUri", sharedImageUri)
-        map.putString("sharedText", sharedText)
-        promise.resolve(map)
+        promise.resolve(buildSharedDataMap())
     }
 
     @ReactMethod
     fun clearSharedData(promise: Promise) {
-        sharedImageUri = null
-        sharedText = null
-        try {
-            val prefs = reactContext.getSharedPreferences(PREFS_NAME, android.content.Context.MODE_PRIVATE)
-            prefs.edit().clear().apply()
-        } catch (e: Exception) {
-            android.util.Log.e("SplitOcrModule", "Error clearing SharedPreferences in clearSharedData", e)
-        }
+        clearSharedDataSync(reactContext)
         promise.resolve(null)
+    }
+
+    private fun createShareShortcutIcon(label: String, colorHex: String, isTrip: Boolean): IconCompat {
+        val size = 192
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        bgPaint.color = try {
+            Color.parseColor(colorHex)
+        } catch (_: Exception) {
+            Color.parseColor(if (isTrip) "#2B2F36" else "#6366F1")
+        }
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f, bgPaint)
+
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        borderPaint.style = Paint.Style.STROKE
+        borderPaint.strokeWidth = 6f
+        borderPaint.color = Color.argb(65, 255, 255, 255)
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f - 3f, borderPaint)
+
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+        textPaint.color = Color.WHITE
+        textPaint.textAlign = Paint.Align.CENTER
+        textPaint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        val alphaParts = label
+            .replace(Regex("[^A-Za-z0-9\\s]"), " ")
+            .trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() }
+        val badgeText = if (alphaParts.isNotEmpty()) {
+            alphaParts.take(2).joinToString("") { it.substring(0, 1).uppercase() }
+        } else {
+            if (isTrip) "TR" else "SP"
+        }
+        textPaint.textSize = if (badgeText.length > 1) 66f else 78f
+        val yPos = size / 2f - (textPaint.descent() + textPaint.ascent()) / 2f
+        canvas.drawText(badgeText, size / 2f, yPos, textPaint)
+
+        return IconCompat.createWithBitmap(bitmap)
+    }
+
+    @ReactMethod
+    fun syncShareShortcuts(shortcutsJson: String, promise: Promise) {
+        try {
+            val metaPrefs = reactContext.getSharedPreferences(SHORTCUTS_META_PREFS, android.content.Context.MODE_PRIVATE)
+            metaPrefs.edit().putString(KEY_SHORTCUTS_META_JSON, shortcutsJson).apply()
+
+            Thread {
+                try {
+                    val arr = JSONArray(shortcutsJson)
+                    val maxAllowed = ShortcutManagerCompat.getMaxShortcutCountPerActivity(reactContext).coerceIn(1, 4)
+                    val shortcuts = ArrayList<ShortcutInfoCompat>()
+                    val shareCategories = setOf(DIRECT_SHARE_CATEGORY)
+
+                    for (i in 0 until minOf(arr.length(), maxAllowed)) {
+                        val obj: JSONObject = arr.optJSONObject(i) ?: continue
+                        val id = obj.optString("id").trim()
+                        val title = obj.optString("title").trim()
+                        if (id.isEmpty() || title.isEmpty()) continue
+
+                        val kind = obj.optString("kind", "friend")
+                        val isTrip = kind == "trip"
+                        val colorHex = obj.optString("colorHex", if (isTrip) "#2B2F36" else "#6366F1")
+                        val shortTitle = if (title.length > 18) title.substring(0, 17).trim() + "…" else title
+                        val longTitle = "$title · 50/50 Split"
+
+                        val launchIntent = Intent(reactContext, MainActivity::class.java).apply {
+                            action = Intent.ACTION_SEND
+                            putExtra("share_mode", "instant_split")
+                            putExtra("share_shortcut_id", id)
+                            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        }
+
+                        val person = Person.Builder()
+                            .setName(shortTitle)
+                            .setIcon(createShareShortcutIcon(title, colorHex, isTrip))
+                            .build()
+
+                        val shortcut = ShortcutInfoCompat.Builder(reactContext, id)
+                            .setShortLabel(shortTitle)
+                            .setLongLabel(longTitle)
+                            .setIcon(createShareShortcutIcon(title, colorHex, isTrip))
+                            .setPerson(person)
+                            .setCategories(shareCategories)
+                            .setLongLived(true)
+                            .setRank(i)
+                            .setIntent(launchIntent)
+                            .build()
+
+                        shortcuts.add(shortcut)
+                    }
+
+                    ShortcutManagerCompat.removeAllDynamicShortcuts(reactContext)
+                    if (shortcuts.isNotEmpty()) {
+                        ShortcutManagerCompat.setDynamicShortcuts(reactContext, shortcuts)
+                        // Push in reverse order so rank 0 stays highest priority in chooser
+                        for (s in shortcuts.asReversed()) {
+                            ShortcutManagerCompat.pushDynamicShortcut(reactContext, s)
+                        }
+                    }
+                    promise.resolve(shortcuts.size)
+                } catch (e: Exception) {
+                    android.util.Log.e("SplitOcrModule", "Error publishing Android Direct Share shortcuts", e)
+                    promise.resolve(0)
+                }
+            }.start()
+        } catch (e: Exception) {
+            android.util.Log.e("SplitOcrModule", "Error storing share shortcuts metadata", e)
+            promise.resolve(0)
+        }
     }
 
     @ReactMethod
@@ -395,75 +650,15 @@ class SplitOcrModule(private val reactContext: ReactApplicationContext) :
     }
 
     fun handleIntent(intent: Intent) {
-        val action = intent.action
-        if (Intent.ACTION_SEND == action || Intent.ACTION_SEND_MULTIPLE == action) {
-            var newImageUri: String? = null
-            var newText: String? = intent.getStringExtra(Intent.EXTRA_TEXT)
-
-            // 1. Try single extra stream
-            if (Intent.ACTION_SEND == action) {
-                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
-                }
-                newImageUri = uri?.toString()
-            }
-
-            // 2. Try multiple extra stream
-            if (newImageUri == null && Intent.ACTION_SEND_MULTIPLE == action) {
-                val list = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
-                }
-                if (!list.isNullOrEmpty()) {
-                    newImageUri = list[0]?.toString()
-                }
-            }
-
-            // 3. Try ClipData
-            if (newImageUri == null && intent.clipData != null && intent.clipData!!.itemCount > 0) {
-                for (i in 0 until intent.clipData!!.itemCount) {
-                    val item = intent.clipData!!.getItemAt(i)
-                    val clipUri = item.uri
-                    if (clipUri != null) {
-                        newImageUri = clipUri.toString()
-                        break
-                    }
-                }
-            }
-
-            // 4. Try intent.data
-            if (newImageUri == null && intent.data != null) {
-                newImageUri = intent.data?.toString()
-            }
-
-            // 5. Try text
-            if (newText == null && intent.clipData != null && intent.clipData!!.itemCount > 0) {
-                val itemText = intent.clipData!!.getItemAt(0).text
-                if (!itemText.isNullOrBlank()) {
-                    newText = itemText.toString()
-                }
-            }
-
-            if (newImageUri != null || newText != null) {
-                notifySharedDataReceived(reactContext, newImageUri, newText)
-            }
-        }
+        handleIncomingShareIntent(reactContext, intent)
     }
 
     fun sendSharedDataEvent() {
         if (reactContext.hasActiveReactInstance()) {
-            val map = Arguments.createMap()
-            map.putString("imageUri", sharedImageUri)
-            map.putString("sharedText", sharedText)
             try {
                 reactContext
                     .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
-                    .emit("onSharedDataReceived", map)
+                    .emit("onSharedDataReceived", buildSharedDataMap())
             } catch (e: Exception) {
                 android.util.Log.e("SplitOcrModule", "Error emitting onSharedDataReceived event", e)
             }

@@ -83,17 +83,15 @@ jobs:
         run: |
           BUILD_NUM="${{ github.event.inputs.build_number }}"
           if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM=$(node -p "require('./app.json').expo.android?.versionCode || 59")
+            BUILD_NUM=$(node -p "require('./app.json').expo.android?.versionCode || 80")
           fi
-          APP_VERSION=$(node -p "require('./app.json').expo.version || '1.0.59'")
+          APP_VERSION=$(node -p "require('./app.json').expo.version || '1.0.80'")
           echo "Setting Android versionCode to: $BUILD_NUM and versionName to: $APP_VERSION"
           echo "BUILD_NUM=$BUILD_NUM" >> $GITHUB_ENV
           echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
 
-          # Update android/app/build.gradle with dynamic version code & name
-          sed -i.bak "s/versionCode [0-9]*/versionCode $BUILD_NUM/g" android/app/build.gradle
-          sed -i.bak "s/versionName \".*\"/versionName \"$APP_VERSION\"/g" android/app/build.gradle
-          rm -f android/app/build.gradle.bak
+          # Synchronize all configuration files before building
+          node scripts/sync-version.js "$APP_VERSION" "$BUILD_NUM"
 
       - name: 8. Build Android Production App Bundle (AAB) & APK
         run: |

@@ -302,7 +302,7 @@ export const debouncedFetchFriendsSummary = (userId?: string, delayMs = 1500) =>
   }
   debouncedFriendsSummaryTimer = setTimeout(() => {
     debouncedFriendsSummaryTimer = null;
-    useContactsStore.getState().fetchFriendsSummary(userId);
+    Promise.resolve(useContactsStore.getState().fetchFriendsSummary(userId)).catch(() => {});
   }, delayMs);
 };
 

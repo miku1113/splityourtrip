@@ -239,7 +239,7 @@ class ChatOutboxManager {
     if (this.retryTimer) return;
     this.retryTimer = setInterval(() => {
       if (this.queue.length > 0) {
-        this.processQueue();
+        Promise.resolve(this.processQueue()).catch(() => {});
       } else {
         this.stopRetryHeartbeat();
       }

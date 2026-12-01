@@ -54,12 +54,16 @@ import {
 } from '../services/voiceTtsService';
 
 // Safely load expo-av if ExponentAV native module is compiled into this binary
+import { requireOptionalNativeModule } from 'expo-modules-core';
+
 let Audio: any = null;
-try {
-  // eslint-disable-next-line @typescript-eslint/no-var-requires
-  Audio = require('expo-av')?.Audio;
-} catch {
-  // Graceful fallback when ExponentAV native module is not compiled into current binary
+if (requireOptionalNativeModule('ExponentAV')) {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    Audio = require('expo-av')?.Audio;
+  } catch {
+    // Graceful fallback when ExponentAV native module is not compiled into current binary
+  }
 }
 
 /**

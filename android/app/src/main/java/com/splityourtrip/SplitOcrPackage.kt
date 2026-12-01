@@ -9,7 +9,10 @@ import com.facebook.react.uimanager.ViewManager
 
 class SplitOcrPackage : ReactPackage {
     override fun createNativeModules(reactContext: ReactApplicationContext): List<NativeModule> {
-        return listOf(SplitOcrModule(reactContext))
+        return listOf(
+            SplitOcrModule(reactContext),
+            PlayUpdateModule(reactContext)
+        )
     }
 
     override fun createViewManagers(reactContext: ReactApplicationContext): List<ViewManager<View, ReactShadowNode<*>>> {

@@ -49,16 +49,48 @@ export async function getNativeSharedText(): Promise<string | null> {
   }
 }
 
-export async function getNativeSharedData(): Promise<{ imageUri: string | null; sharedText: string | null }> {
+export interface NativeSharedData {
+  imageUri: string | null;
+  sharedText: string | null;
+  shareMode?: 'instant_split' | 'manual_review' | null;
+  shortcutId?: string | null;
+  targetKind?: 'friend' | 'trip' | null;
+  targetId?: string | null;
+  targetName?: string | null;
+  targetTripId?: string | null;
+  targetPhone?: string | null;
+  targetProfileId?: string | null;
+}
+
+function normalizeNativeSharedData(data: any): NativeSharedData {
+  const modeRaw = data?.shareMode;
+  const shareMode =
+    modeRaw === 'instant_split' || modeRaw === 'manual_review' ? modeRaw : null;
+  const kindRaw = data?.targetKind;
+  const targetKind =
+    kindRaw === 'friend' || kindRaw === 'trip' ? kindRaw : null;
+
+  return {
+    imageUri: data?.imageUri || null,
+    sharedText: data?.sharedText || null,
+    shareMode,
+    shortcutId: data?.shortcutId || null,
+    targetKind,
+    targetId: data?.targetId || null,
+    targetName: data?.targetName || null,
+    targetTripId: data?.targetTripId || null,
+    targetPhone: data?.targetPhone || null,
+    targetProfileId: data?.targetProfileId || null,
+  };
+}
+
+export async function getNativeSharedData(): Promise<NativeSharedData> {
   if (Platform.OS !== 'android' || !SplitOcr?.getSharedData) {
     return { imageUri: null, sharedText: null };
   }
   try {
     const data = await SplitOcr.getSharedData();
-    return {
-      imageUri: data?.imageUri || null,
-      sharedText: data?.sharedText || null,
-    };
+    return normalizeNativeSharedData(data);
   } catch (e) {
     console.log('[receiptOcr] Error reading native shared data:', e);
     return { imageUri: null, sharedText: null };
@@ -77,16 +109,13 @@ export async function clearNativeSharedData(): Promise<void> {
 }
 
 export function subscribeToSharedData(
-  callback: (data: { imageUri: string | null; sharedText: string | null }) => void
+  callback: (data: NativeSharedData) => void
 ): () => void {
   if (!splitOcrEmitter) {
     return () => {};
   }
   const subscription = splitOcrEmitter.addListener('onSharedDataReceived', (data: any) => {
-    callback({
-      imageUri: data?.imageUri || null,
-      sharedText: data?.sharedText || null,
-    });
+    callback(normalizeNativeSharedData(data));
   });
   return () => {
     subscription.remove();

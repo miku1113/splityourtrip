@@ -2,7 +2,7 @@
   "name": "splityourtrip",
   "main": "expo-router/entry",
   "license": "0BSD",
-  "version": "1.0.80",
+  "version": "1.0.82",
   "dependencies": {
     "@expo/vector-icons": "^14.0.2",
     "@react-native-async-storage/async-storage": "1.23.1",
@@ -49,10 +49,15 @@
     "typescript": "~5.3.3"
   },
   "scripts": {
-    "start": "expo start",
-    "android": "expo run:android",
-    "ios": "expo run:ios",
-    "web": "expo start --web"
+    "start": "node scripts/sync-version.js && expo start",
+    "android": "node scripts/sync-version.js && expo run:android",
+    "ios": "node scripts/sync-version.js && expo run:ios",
+    "web": "node scripts/sync-version.js && expo start --web",
+    "version:sync": "node scripts/sync-version.js",
+    "prebuild": "node scripts/sync-version.js",
+    "build:version": "node scripts/sync-version.js",
+    "build:apk": "node scripts/build-apk.js",
+    "build:apk:bump": "node scripts/build-apk.js --bump"
   },
   "private": true
 }

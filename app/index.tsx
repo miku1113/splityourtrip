@@ -24,6 +24,7 @@ import { useAuthStore } from '../src/features/auth/useAuthStore';
 import { useTripStore } from '../src/features/trips/useTripStore';
 import { useTheme, ThemeMode } from '../src/theme/useThemeStore';
 import { getNativeSharedData, subscribeToSharedData } from '../src/services/receiptOcr';
+import { CURRENT_APP_VERSION } from '../src/services/appUpdateService';
 
 export default function SplashScreen() {
   const router = useRouter();
@@ -161,7 +162,7 @@ export default function SplashScreen() {
     getNativeSharedData().then(async (shared) => {
       if (isCancelled) return;
       try {
-        if (shared.imageUri || shared.sharedText) {
+        if (shared.imageUri || shared.sharedText || shared.shortcutId) {
           console.log('[SplashScreen] Native shared launch detected on mount:', shared);
           hasRedirectedRef.current = true;
           navigatingRef.current = true;
@@ -174,6 +175,14 @@ export default function SplashScreen() {
             params: {
               imageUri: shared.imageUri || undefined,
               sharedText: shared.sharedText || undefined,
+              shareMode: shared.shareMode || undefined,
+              shortcutId: shared.shortcutId || undefined,
+              targetKind: shared.targetKind || undefined,
+              targetId: shared.targetId || undefined,
+              targetName: shared.targetName || undefined,
+              targetTripId: shared.targetTripId || undefined,
+              targetPhone: shared.targetPhone || undefined,
+              targetProfileId: shared.targetProfileId || undefined,
             },
           });
           return;
@@ -184,7 +193,7 @@ export default function SplashScreen() {
     // Also listen for incoming shared data events (covers warm launches and delayed cold initializations)
     const unsubShared = subscribeToSharedData(shared => {
       if (isCancelled) return;
-      if (shared.imageUri || shared.sharedText) {
+      if (shared.imageUri || shared.sharedText || shared.shortcutId) {
         console.log('[SplashScreen] Shared data received via event listener:', shared);
         hasRedirectedRef.current = true;
         navigatingRef.current = true;
@@ -197,6 +206,14 @@ export default function SplashScreen() {
           params: {
             imageUri: shared.imageUri || undefined,
             sharedText: shared.sharedText || undefined,
+            shareMode: shared.shareMode || undefined,
+            shortcutId: shared.shortcutId || undefined,
+            targetKind: shared.targetKind || undefined,
+            targetId: shared.targetId || undefined,
+            targetName: shared.targetName || undefined,
+            targetTripId: shared.targetTripId || undefined,
+            targetPhone: shared.targetPhone || undefined,
+            targetProfileId: shared.targetProfileId || undefined,
           },
         });
       }
@@ -371,7 +388,7 @@ export default function SplashScreen() {
     try {
       // Check for incoming shared screenshot or text from Android Share sheet
       const shared = await getNativeSharedData();
-      if (shared.imageUri || shared.sharedText) {
+      if (shared.imageUri || shared.sharedText || shared.shortcutId) {
         console.log('[SplashScreen] Native shared data detected in proceedNext, routing to /shared-payment:', shared);
         hasRedirectedRef.current = true;
         navigatingRef.current = true;
@@ -384,6 +401,14 @@ export default function SplashScreen() {
           params: {
             imageUri: shared.imageUri || undefined,
             sharedText: shared.sharedText || undefined,
+            shareMode: shared.shareMode || undefined,
+            shortcutId: shared.shortcutId || undefined,
+            targetKind: shared.targetKind || undefined,
+            targetId: shared.targetId || undefined,
+            targetName: shared.targetName || undefined,
+            targetTripId: shared.targetTripId || undefined,
+            targetPhone: shared.targetPhone || undefined,
+            targetProfileId: shared.targetProfileId || undefined,
           },
         });
         return;
@@ -898,7 +923,7 @@ export default function SplashScreen() {
         <View style={[styles.footer, { bottom: Math.max(insets.bottom, 24) + 16 }]}>
           <ActivityIndicator size="small" color={colors.primary} />
           <Text style={[styles.footerText, { color: colors.textMuted }]}>
-            by MJ Studios • Loading your travel experience...
+            v{CURRENT_APP_VERSION} • Loading your travel experience...
           </Text>
         </View>
       )}

@@ -14,7 +14,9 @@ import NotificationCenterModal from '../../src/components/NotificationCenterModa
 import SettleUpModal from '../../src/components/SettleUpModal';
 import VoiceExpenseModal from '../../src/components/VoiceExpenseModal';
 import { useNotificationStore } from '../../src/features/notifications/useNotificationStore';
+import { useContactsStore } from '../../src/features/contacts/useContactsStore';
 import { syncWidgetSummary, syncPendingAssistantVoiceExpenses, syncAssistantData, clearAssistantData } from '../../src/services/widgetService';
+import { syncAndroidShareShortcuts } from '../../src/services/shareShortcutsService';
 import { scaleFont } from '../../src/theme/responsive';
 
 // Pre-load top bar logo assets statically at module level to guarantee instant resolution
@@ -26,7 +28,9 @@ export default function TabLayout() {
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
   const { user, profile } = useAuthStore();
-  const { trips } = useTripStore();
+  const { trips, expenses: storeExpenses } = useTripStore();
+  const contacts = useContactsStore(s => s.contacts);
+  const initContacts = useContactsStore(s => s.initContacts);
   const isVoiceModalOpen = useTripStore(s => s.isVoiceModalOpen);
   const setVoiceModalOpen = useTripStore(s => s.setVoiceModalOpen);
   const [expenseModalVisible, setExpenseModalVisible] = useState(false);
@@ -40,7 +44,14 @@ export default function TabLayout() {
     loadNotifications(user?.id);
   }, [user?.id]);
 
-  // Sync widget summary whenever trips change
+  // Ensure contacts are initialized for share shortcuts & summaries
+  useEffect(() => {
+    if (user?.id && contacts.length === 0) {
+      initContacts().catch(() => {});
+    }
+  }, [user?.id]);
+
+  // Sync widget summary & Android Direct Share shortcuts whenever trips/contacts/expenses change
   useEffect(() => {
     syncWidgetSummary({
       tripCount: trips.length,
@@ -55,10 +66,17 @@ export default function TabLayout() {
         userId: user.id,
         trips: trips,
       }).catch(() => {});
+
+      syncAndroidShareShortcuts({
+        trips,
+        contacts,
+        storeExpenses,
+        userId: user.id,
+      }).catch(() => {});
     } else if (!user?.id) {
       clearAssistantData().catch(() => {});
     }
-  }, [trips, user?.id]);
+  }, [trips, contacts, storeExpenses, user?.id]);
 
   // Sync any expenses recorded via Android Assistant Drawer overlay while app was closed
   useEffect(() => {

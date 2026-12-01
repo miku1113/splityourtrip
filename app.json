@@ -2,7 +2,7 @@
   "expo": {
     "name": "Split Your Trip",
     "slug": "splitYourTrip",
-    "version": "1.0.80",
+    "version": "1.0.82",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "splityourtrip",
@@ -10,7 +10,7 @@
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.splityourtrip.app",
-      "buildNumber": "80",
+      "buildNumber": "82",
       "config": {
         "usesNonExemptEncryption": false
       },
@@ -20,7 +20,7 @@
     },
     "android": {
       "package": "com.splityourtrip",
-      "versionCode": 80,
+      "versionCode": 82,
       "adaptiveIcon": {
         "backgroundColor": "#2B2F36",
         "foregroundImage": "./assets/images/android-icon-foreground.png",
@@ -32,18 +32,30 @@
         {
           "action": "SEND",
           "data": [
-            { "mimeType": "image/*" },
-            { "mimeType": "text/plain" },
-            { "mimeType": "*/*" }
+            {
+              "mimeType": "image/*"
+            },
+            {
+              "mimeType": "text/plain"
+            },
+            {
+              "mimeType": "*/*"
+            }
           ],
-          "category": ["DEFAULT"]
+          "category": [
+            "DEFAULT"
+          ]
         },
         {
           "action": "SEND_MULTIPLE",
           "data": [
-            { "mimeType": "image/*" }
+            {
+              "mimeType": "image/*"
+            }
           ],
-          "category": ["DEFAULT"]
+          "category": [
+            "DEFAULT"
+          ]
         }
       ],
       "permissions": [

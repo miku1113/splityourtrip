@@ -30,6 +30,7 @@ import {
 } from '../../../../src/features/trips/useTripStore';
 import { useAuthStore } from '../../../../src/features/auth/useAuthStore';
 import { useTheme } from '../../../../src/theme/useThemeStore';
+import { useResponsive } from '../../../../src/theme/responsive';
 import { AppStorage } from '../../../../src/lib/storage';
 import { formatCurrencyAmount, getCurrencyInfo } from '../../../../src/services/currency';
 import { PaymentMode, SplitType, TripMember } from '../../../../src/types/database';
@@ -53,6 +54,8 @@ export default function BillDetailScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
+  const { isSmall } = useResponsive();
+  const primaryBtnFg = isDark ? (colors.textOnSilver || '#B5504F') : '#FFFFFF';
   const { user, profile } = useAuthStore();
   const currentUserPhone =
     profile?.phone_number || (user as any)?.phone || (user as any)?.user_metadata?.phone_number;
@@ -348,14 +351,19 @@ export default function BillDetailScreen() {
       const m = tripMembers.find(
         mem => mem.id === s.member_id || (mem.profile_id && mem.profile_id === s.member_id)
       );
+      const isSelf =
+        Boolean(myMember && (m?.id === myMember.id || (myMember.profile_id && m?.profile_id === myMember.profile_id))) ||
+        Boolean(user?.id && (m?.profile_id === user.id || m?.user_id === user.id)) ||
+        m?.display_name?.trim().toLowerCase() === 'you';
       return {
         ...s,
         memberName: m?.display_name || 'Member',
         isGuest: Boolean(m?.is_guest && !m?.phone_number && !m?.profile_id),
         isPayer: m?.id === payerMember?.id,
+        isSelf,
       };
     });
-  }, [expense, tripMembers, payerMember]);
+  }, [expense, tripMembers, payerMember, myMember, user?.id]);
 
   const paginatedSplits = useMemo(
     () => expenseSplits.slice(0, splitsVisibleCount),
@@ -782,7 +790,10 @@ export default function BillDetailScreen() {
       >
         <ScrollView
           style={{ flex: 1 }}
-          contentContainerStyle={[styles.content, { paddingBottom: 140 }]}
+          contentContainerStyle={[
+            styles.content,
+            { maxWidth: 840, width: '100%', alignSelf: 'center', paddingBottom: 140 },
+          ]}
           automaticallyAdjustKeyboardInsets={true}
           keyboardShouldPersistTaps="handled"
           keyboardDismissMode="on-drag"
@@ -883,6 +894,7 @@ export default function BillDetailScreen() {
               {
                 backgroundColor: colors.card,
                 borderColor: isPaused ? '#F59E0B' : colors.border,
+                padding: isSmall ? 15 : 20,
               },
             ]}
           >
@@ -969,10 +981,10 @@ export default function BillDetailScreen() {
                 },
               ]}
             >
-              <View style={{ flex: 1, marginRight: 10 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+              <View style={styles.entityBannerLeftCol}>
+                <View style={styles.entityBannerLabelRow}>
                   <Ionicons name="people-outline" size={15} color={colors.primary} />
-                  <Text style={[styles.entityBannerLabel, { color: colors.textSecondary }]}>
+                  <Text style={[styles.entityBannerLabel, { color: colors.textSecondary }]} numberOfLines={1}>
                     Splitting with
                   </Text>
                 </View>
@@ -989,8 +1001,10 @@ export default function BillDetailScreen() {
                   activeOpacity={0.8}
                   hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
                 >
-                  <Ionicons name="swap-horizontal" size={14} color="#FFF" style={{ marginRight: 4 }} />
-                  <Text style={styles.entityChangeBtnText}>Change Person / Move</Text>
+                  <Ionicons name="swap-horizontal" size={14} color={primaryBtnFg} style={{ marginRight: 5 }} />
+                  <Text style={[styles.entityChangeBtnText, { color: primaryBtnFg }]} numberOfLines={1}>
+                    Change Person / Move
+                  </Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -1161,15 +1175,29 @@ export default function BillDetailScreen() {
                     .toUpperCase()}
                 </Text>
               </View>
-              <View style={{ flex: 1 }}>
-                <Text style={[styles.payerName, { color: colors.text }]}>
-                  {payerMember?.display_name || expense.payerName || 'Member'}
-                </Text>
-                <Text style={[styles.payerSub, { color: colors.textSecondary }]}>
+              <View style={{ flex: 1, marginRight: 8 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <Text style={[styles.payerName, { color: colors.text, flexShrink: 1 }]} numberOfLines={1}>
+                    {payerMember?.display_name || expense.payerName || 'Member'}
+                  </Text>
+                  {(Boolean(myMember && payerMember && (payerMember.id === myMember.id || (myMember.profile_id && payerMember.profile_id === myMember.profile_id))) ||
+                    (payerMember?.display_name || expense.payerName || '').trim().toLowerCase() === 'you') &&
+                    !(payerMember?.display_name || expense.payerName || '').toLowerCase().includes('you') && (
+                      <View style={[styles.payerMiniPill, { backgroundColor: colors.successBg }]}>
+                        <Text style={[styles.payerMiniPillText, { color: colors.success }]}>You</Text>
+                      </View>
+                    )}
+                </View>
+                <Text style={[styles.payerSub, { color: colors.textSecondary }]} numberOfLines={1}>
                   Paid full bill via {(expense.payment_mode || 'UPI').toUpperCase()}
                 </Text>
               </View>
-              <Text style={[styles.payerAmount, { color: colors.success }]}>
+              <Text
+                style={[styles.payerAmount, { color: colors.success }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit={true}
+                minimumFontScale={0.72}
+              >
                 {formatCurrencyAmount(expense.amount, currencyCode)}
               </Text>
             </View>
@@ -1177,21 +1205,26 @@ export default function BillDetailScreen() {
 
           {/* Split Breakdown Section (Paginated by 10) */}
           <View style={styles.splitSectionHeaderRow}>
-            <Text style={[styles.sectionHeader, { color: colors.textSecondary, marginBottom: 0 }]}>
+            <Text style={[styles.sectionHeader, { color: colors.textSecondary, marginBottom: 0, flexShrink: 1 }]}>
               SPLIT BREAKDOWN ({expenseSplits.length} {expenseSplits.length === 1 ? 'MEMBER' : 'MEMBERS'})
             </Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-              <Text style={[styles.splitMethodTag, { color: colors.primary }]}>
-                {(expense.split_type || 'equal').toUpperCase()} SPLIT
-              </Text>
-              <TouchableOpacity
-                style={[styles.editSplitsQuickBtn, { backgroundColor: colors.primaryLight, borderColor: colors.primary }]}
-                onPress={() => setIsEditing(true)}
-                activeOpacity={0.7}
-              >
-                <Ionicons name="create-outline" size={12} color={colors.primary} />
-                <Text style={[styles.editSplitsQuickBtnText, { color: colors.primary }]}>Edit Splits</Text>
-              </TouchableOpacity>
+            <View style={styles.splitHeaderRightActions}>
+              <View style={[styles.splitMethodPill, { backgroundColor: colors.primaryLight }]}>
+                <Text style={[styles.splitMethodTag, { color: colors.primary }]}>
+                  {(expense.split_type || 'equal').toUpperCase()} SPLIT
+                </Text>
+              </View>
+              {canEdit && (
+                <TouchableOpacity
+                  style={[styles.editSplitsQuickBtn, { backgroundColor: colors.primaryLight, borderColor: colors.primary }]}
+                  onPress={() => setIsEditing(true)}
+                  activeOpacity={0.7}
+                  hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
+                >
+                  <Ionicons name="create-outline" size={12} color={colors.primary} />
+                  <Text style={[styles.editSplitsQuickBtnText, { color: colors.primary }]}>Edit Splits</Text>
+                </TouchableOpacity>
+              )}
             </View>
           </View>
 
@@ -1234,11 +1267,18 @@ export default function BillDetailScreen() {
                   </Text>
                 </View>
 
-                <View style={{ flex: 1 }}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Text style={[styles.splitMemberName, { color: colors.text }]}>
+                <View style={{ flex: 1, marginRight: 8 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <Text style={[styles.splitMemberName, { color: colors.text, flexShrink: 1 }]} numberOfLines={1}>
                       {sp.memberName}
                     </Text>
+                    {sp.isSelf && !sp.memberName?.toLowerCase().includes('you') && (
+                      <View style={[styles.payerMiniPill, { backgroundColor: colors.primaryLight }]}>
+                        <Text style={[styles.payerMiniPillText, { color: colors.primary }]}>
+                          You
+                        </Text>
+                      </View>
+                    )}
                     {sp.isPayer && (
                       <View style={[styles.payerMiniPill, { backgroundColor: colors.successBg }]}>
                         <Text style={[styles.payerMiniPillText, { color: colors.success }]}>
@@ -1259,12 +1299,17 @@ export default function BillDetailScreen() {
                       </View>
                     )}
                   </View>
-                  <Text style={[styles.splitShareSub, { color: colors.textSecondary }]}>
+                  <Text style={[styles.splitShareSub, { color: colors.textSecondary }]} numberOfLines={2}>
                     {sp.isPayer ? 'Included in bill' : `Owes share to ${payerMember?.display_name || expense.payerName || 'Payer'}`}
                   </Text>
                 </View>
 
-                <Text style={[styles.splitShareAmount, { color: colors.text }]}>
+                <Text
+                  style={[styles.splitShareAmount, { color: colors.text }]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit={true}
+                  minimumFontScale={0.72}
+                >
                   {formatCurrencyAmount(sp.amount, currencyCode)}
                 </Text>
               </View>
@@ -1354,10 +1399,10 @@ export default function BillDetailScreen() {
               },
             ]}
           >
-            <View style={{ flex: 1, marginRight: 10 }}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 2 }}>
+            <View style={styles.entityBannerLeftCol}>
+              <View style={styles.entityBannerLabelRow}>
                 <Ionicons name="people-outline" size={15} color={colors.primary} />
-                <Text style={[styles.entityBannerLabel, { color: colors.textSecondary }]}>
+                <Text style={[styles.entityBannerLabel, { color: colors.textSecondary }]} numberOfLines={1}>
                   Splitting with
                 </Text>
               </View>
@@ -1373,8 +1418,10 @@ export default function BillDetailScreen() {
               activeOpacity={0.8}
               hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             >
-              <Ionicons name="swap-horizontal" size={14} color="#FFF" style={{ marginRight: 4 }} />
-              <Text style={styles.entityChangeBtnText}>Change Person / Move</Text>
+              <Ionicons name="swap-horizontal" size={14} color={primaryBtnFg} style={{ marginRight: 5 }} />
+              <Text style={[styles.entityChangeBtnText, { color: primaryBtnFg }]} numberOfLines={1}>
+                Change Person / Move
+              </Text>
             </TouchableOpacity>
           </View>
 
@@ -1513,6 +1560,9 @@ export default function BillDetailScreen() {
                     }}
                   >
                     {m.display_name}
+                    {myMember && (m.id === myMember.id || (myMember.profile_id && m.profile_id === myMember.profile_id)) && !m.display_name.toLowerCase().includes('you')
+                      ? ' (You)'
+                      : ''}
                   </Text>
                 </TouchableOpacity>
               );
@@ -1767,6 +1817,9 @@ export default function BillDetailScreen() {
                     />
                     <Text style={[styles.splitMemberName, { color: colors.text }]}>
                       {m.display_name}
+                      {myMember && (m.id === myMember.id || (myMember.profile_id && m.profile_id === myMember.profile_id)) && !m.display_name.toLowerCase().includes('you')
+                        ? ' (You)'
+                        : ''}
                     </Text>
                   </TouchableOpacity>
 
@@ -1803,38 +1856,15 @@ export default function BillDetailScreen() {
             })}
           </View>
 
-          {/* Dedicated Save Splits Button */}
-          <TouchableOpacity
-            style={[
-              styles.saveSplitsDirectBtn,
-              { backgroundColor: colors.primary },
-              (saving || deleting) && styles.btnDisabled,
-            ]}
-            onPress={handleSaveChanges}
-            disabled={saving || deleting}
-            activeOpacity={0.8}
-          >
-            {saving ? (
-              <ActivityIndicator color={colors.textOnSilver || '#B5504F'} />
-            ) : (
-              <View style={styles.saveSplitsBtnContent}>
-                <Ionicons name="checkmark-done" size={17} color={colors.textOnSilver || '#B5504F'} />
-                <Text style={[styles.saveSplitsDirectBtnText, { color: colors.textOnSilver || '#B5504F' }]}>
-                  Save Splits
-                </Text>
-              </View>
-            )}
-          </TouchableOpacity>
-
           <TouchableOpacity
             style={[styles.saveBtn, { backgroundColor: colors.primary }]}
             onPress={handleSaveChanges}
             disabled={saving || deleting}
           >
             {saving ? (
-              <ActivityIndicator color={colors.textOnSilver || '#B5504F'} />
+              <ActivityIndicator color={primaryBtnFg} />
             ) : (
-              <Text style={[styles.saveBtnText, { color: colors.textOnSilver || '#B5504F' }]}>Save Updated Bill</Text>
+              <Text style={[styles.saveBtnText, { color: primaryBtnFg }]}>Save Updated Bill</Text>
             )}
           </TouchableOpacity>
 
@@ -2097,19 +2127,33 @@ const styles = StyleSheet.create({
   },
   entityBannerCard: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     justifyContent: 'space-between',
+    gap: 10,
     padding: 12,
     borderRadius: 14,
     borderWidth: 1,
     marginTop: 12,
     marginBottom: 6,
   },
+  entityBannerLeftCol: {
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 130,
+  },
+  entityBannerLabelRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 2,
+  },
   entityBannerLabel: {
     fontSize: 11,
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.5,
+    flexShrink: 1,
   },
   entityBannerTarget: {
     fontSize: 15,
@@ -2119,12 +2163,12 @@ const styles = StyleSheet.create({
   entityChangeBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
-    paddingVertical: 7,
+    flexShrink: 0,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
     borderRadius: 9,
   },
   entityChangeBtnText: {
-    color: '#FFFFFF',
     fontSize: 12,
     fontWeight: '700',
   },
@@ -2320,21 +2364,35 @@ const styles = StyleSheet.create({
   },
   splitSectionHeaderRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 8,
     marginBottom: 8,
     paddingHorizontal: 4,
   },
+  splitHeaderRightActions: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 0,
+  },
+  splitMethodPill: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 7,
+  },
   splitMethodTag: {
-    fontSize: 11,
+    fontSize: 10.5,
     fontWeight: '800',
+    letterSpacing: 0.3,
   },
   editSplitsQuickBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    paddingHorizontal: 8,
-    paddingVertical: 3,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
     borderRadius: 8,
     borderWidth: 1,
   },

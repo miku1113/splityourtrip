@@ -1,0 +1,8 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <share-target android:targetClass="com.splityourtrip.MainActivity">
+        <data android:mimeType="image/*" />
+        <data android:mimeType="text/plain" />
+        <data android:mimeType="*/*" />
+        <category android:name="com.splityourtrip.category.DIRECT_SHARE_TARGET" />
+    </share-target>
+</shortcuts>

@@ -9,6 +9,7 @@ import { useTripStore } from '../src/features/trips/useTripStore';
 import { useTheme, useThemeStore } from '../src/theme/useThemeStore';
 import { useContactsStore } from '../src/features/contacts/useContactsStore';
 import CircularThemeTransition from '../src/components/CircularThemeTransition';
+import { useUpdateStore } from '../src/features/updates/useUpdateStore';
 import { subscribeToSharedData } from '../src/services/receiptOcr';
 import { Animated, Easing, Platform, StatusBar, StyleSheet, View, Text, TextInput, LogBox, useWindowDimensions } from 'react-native';
 import * as Linking from 'expo-linking';
@@ -70,6 +71,8 @@ export default function RootLayout() {
     initTrips().catch(() => {});
     initContacts(false).catch(() => {});
     useUpiPaymentStore.getState().initUpiListener();
+    const unsubscribeUpdate = useUpdateStore.getState().initUpdateListener();
+    useUpdateStore.getState().checkUpdates().catch(() => {});
 
     // Global listener for deep links (e.g. splityourtrip://join/CODE, splityourtrip://trip/ID, OAuth)
     const handleDeepLink = async (event: { url: string }) => {
@@ -119,6 +122,24 @@ export default function RootLayout() {
             return;
           }
         }
+        if (tripPath.includes('/info')) {
+          const tripId = tripPath.split('/info')[0].trim();
+          if (tripId) {
+            router.push({
+              pathname: `/trip/${tripId}/info` as any,
+              params: queryParams,
+            });
+            return;
+          }
+        }
+        if (tripPath.includes('/expense/')) {
+          const [tripId, expensePart] = tripPath.split('/expense/');
+          const expenseId = expensePart?.split(/[?#/]/)[0]?.trim();
+          if (tripId?.trim() && expenseId) {
+            router.push(`/trip/${tripId.trim()}/expense/${expenseId}` as any);
+            return;
+          }
+        }
         const tripId = tripPath.split(/[?#/]/)[0]?.trim();
         if (tripId) {
           router.push(`/trip/${tripId}`);
@@ -162,13 +183,21 @@ export default function RootLayout() {
 
     // Listen for incoming share intents while app is running (warm launch)
     const unsubscribeShared = subscribeToSharedData(shared => {
-      if (shared.imageUri || shared.sharedText) {
+      if (shared.imageUri || shared.sharedText || shared.shortcutId) {
         console.log('[RootLayout] Shared data event received:', shared);
         router.push({
           pathname: '/shared-payment',
           params: {
             imageUri: shared.imageUri || undefined,
             sharedText: shared.sharedText || undefined,
+            shareMode: shared.shareMode || undefined,
+            shortcutId: shared.shortcutId || undefined,
+            targetKind: shared.targetKind || undefined,
+            targetId: shared.targetId || undefined,
+            targetName: shared.targetName || undefined,
+            targetTripId: shared.targetTripId || undefined,
+            targetPhone: shared.targetPhone || undefined,
+            targetProfileId: shared.targetProfileId || undefined,
           },
         });
       }
@@ -218,6 +247,7 @@ export default function RootLayout() {
       urlSub.remove();
       unsubscribeShared();
       notificationSub?.remove();
+      unsubscribeUpdate();
     };
   }, []);
 

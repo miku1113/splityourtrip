@@ -25,18 +25,21 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import { requireOptionalNativeModule } from 'expo-modules-core';
 // Safely load expo-av if ExponentAV native module is compiled into this binary
 let Audio: any = null;
 let Video: any = null;
 let ResizeMode: any = { CONTAIN: 'contain', COVER: 'cover', STRETCH: 'stretch' };
 
-try {
-  const ExpoAV = require('expo-av');
-  Audio = ExpoAV.Audio;
-  Video = ExpoAV.Video;
-  ResizeMode = ExpoAV.ResizeMode || ResizeMode;
-} catch (e) {
-  // Graceful fallback when running on a native binary without ExponentAV compiled in
+if (requireOptionalNativeModule('ExponentAV')) {
+  try {
+    const ExpoAV = require('expo-av');
+    Audio = ExpoAV.Audio;
+    Video = ExpoAV.Video;
+    ResizeMode = ExpoAV.ResizeMode || ResizeMode;
+  } catch (e) {
+    // Graceful fallback when running on a native binary without ExponentAV compiled in
+  }
 }
 
 const SafeVideo = (props: any) => {
@@ -86,6 +89,7 @@ import { isTripBlockedBilateral } from '../services/blockService';
 import { TripMessage, TripMember, PaymentMode } from '../types/database';
 import { scaleFont, moderateScale, isSmallDevice } from '../theme/responsive';
 import { useNotificationStore } from '../features/notifications/useNotificationStore';
+import ChatMediaGalleryModal, { ChatMediaItem } from './ChatMediaGalleryModal';
 
 const PAGE_SIZE = 30;
 
@@ -271,21 +275,9 @@ export default function ChatView({
   const [messageActionModalVisible, setMessageActionModalVisible] = useState(false);
   const inputRef = useRef<TextInput>(null);
   const [attachmentModalVisible, setAttachmentModalVisible] = useState(false);
-  const [selectedPhotoPreview, setSelectedPhotoPreview] = useState<string | null>(null);
-  const [photoPreviewLoading, setPhotoPreviewLoading] = useState(false);
-  const [photoPreviewError, setPhotoPreviewError] = useState(false);
-
-  const openPhotoPreview = useCallback((url: string | null | undefined) => {
-    const resolved = resolveMediaUrl(url);
-    if (!resolved) {
-      Alert.alert('Screenshot', 'Payment screenshot link is unavailable.');
-      return;
-    }
-    setPhotoPreviewLoading(true);
-    setPhotoPreviewError(false);
-    setSelectedPhotoPreview(resolved);
-  }, []);
-  const [selectedVideoPreview, setSelectedVideoPreview] = useState<string | null>(null);
+  const [galleryVisible, setGalleryVisible] = useState(false);
+  const [galleryInitialIndex, setGalleryInitialIndex] = useState(0);
+  const [fallbackMediaItems, setFallbackMediaItems] = useState<ChatMediaItem[]>([]);
   const [outboxQueue, setOutboxQueue] = useState<OutboxMessageItem[]>([]);
   const [isNetOnline, setIsNetOnline] = useState(true);
 
@@ -1683,6 +1675,159 @@ export default function ChatView({
     }, 450);
   }, [loadingEarlierMessages, messagesVisibleCount, combinedMessages.length]);
 
+  // Media Gallery extraction for WhatsApp / Instagram style swiping between all photos & videos in chat
+  const chatMediaList = useMemo<ChatMediaItem[]>(() => {
+    const list: ChatMediaItem[] = [];
+    const seenUrls = new Set<string>();
+
+    for (const msg of combinedMessages) {
+      if (msg.is_sent === false) continue;
+
+      // 1. Photo message
+      if (msg.type === 'image') {
+        const anyMsg = msg as any;
+        const pUrl = resolveMediaUrl(
+          msg.media_url ||
+          anyMsg.attachment ||
+          anyMsg.payload?.media_url ||
+          anyMsg.payload?.mediaUrl ||
+          anyMsg.payload?.url
+        );
+        if (pUrl && !seenUrls.has(pUrl)) {
+          seenUrls.add(pUrl);
+          list.push({
+            id: `media_img_${msg.id}`,
+            url: pUrl,
+            type: 'image',
+            senderName: resolveSenderName(msg),
+            timestamp: msg.created_at,
+            caption: msg.message && msg.message !== '📷 Photo' ? msg.message : undefined,
+            messageId: msg.id,
+          });
+        }
+      }
+
+      // 2. Video message
+      else if (msg.type === 'video') {
+        const anyMsg = msg as any;
+        const vUrl = resolveMediaUrl(
+          msg.media_url ||
+          anyMsg.payload?.media_url ||
+          anyMsg.payload?.mediaUrl ||
+          anyMsg.payload?.url
+        );
+        if (vUrl && !seenUrls.has(vUrl)) {
+          seenUrls.add(vUrl);
+          list.push({
+            id: `media_vid_${msg.id}`,
+            url: vUrl,
+            type: 'video',
+            senderName: resolveSenderName(msg),
+            timestamp: msg.created_at,
+            caption: msg.message && msg.message !== '🎥 Video' ? msg.message : undefined,
+            messageId: msg.id,
+            duration: msg.duration,
+          });
+        }
+      }
+
+      // 3. Expense bill receipt photo
+      else if (msg.type === 'expense' && msg.expense_data) {
+        const anyExp = msg.expense_data as any;
+        const anyMsg = msg as any;
+        const rUrl = resolveMediaUrl(
+          anyExp?.receipt_url ||
+          anyExp?.receiptUrl ||
+          anyExp?.attachment_url ||
+          anyExp?.attachmentUrl ||
+          msg.media_url ||
+          anyMsg.attachment
+        );
+        if (rUrl && !seenUrls.has(rUrl)) {
+          seenUrls.add(rUrl);
+          list.push({
+            id: `media_exp_${msg.id}`,
+            url: rUrl,
+            type: 'image',
+            senderName: resolveSenderName(msg),
+            timestamp: msg.created_at,
+            caption: anyExp?.description ? `Bill: ${anyExp.description}` : 'Expense Bill Receipt',
+            messageId: msg.id,
+          });
+        }
+      }
+
+      // 4. Payment proof screenshot
+      else if (msg.type === 'payment_settlement' || msg.type === 'payment_claim') {
+        const sUrl = resolveMediaUrl(
+          msg.media_url ||
+          (msg as any).payload?.screenshot_url ||
+          (msg as any).payload?.screenshotUrl ||
+          (msg as any).payload?.url
+        );
+        if (sUrl && !seenUrls.has(sUrl)) {
+          seenUrls.add(sUrl);
+          list.push({
+            id: `media_pay_${msg.id}`,
+            url: sUrl,
+            type: 'image',
+            senderName: resolveSenderName(msg),
+            timestamp: msg.created_at,
+            caption: 'Payment Proof Screenshot',
+            messageId: msg.id,
+          });
+        }
+      }
+    }
+
+    return list;
+  }, [combinedMessages, resolveSenderName]);
+
+  const openMediaGallery = useCallback(
+    (targetUrl: string | null | undefined, targetType: 'image' | 'video' = 'image', itemMsg?: TripMessage) => {
+      const resolved = resolveMediaUrl(targetUrl);
+      if (!resolved) {
+        Alert.alert('Media', 'Media attachment link is unavailable.');
+        return;
+      }
+
+      let index = chatMediaList.findIndex(m => m.url === resolved);
+      if (index === -1 && itemMsg) {
+        index = chatMediaList.findIndex(m => m.messageId === itemMsg.id);
+      }
+      if (index === -1) {
+        index = chatMediaList.findIndex(m => m.url.includes(targetUrl || '') || (targetUrl || '').includes(m.url));
+      }
+
+      if (index !== -1) {
+        setFallbackMediaItems([]);
+        setGalleryInitialIndex(index);
+        setGalleryVisible(true);
+      } else {
+        const fallback: ChatMediaItem = {
+          id: `media_fb_${Date.now()}`,
+          url: resolved,
+          type: targetType,
+          senderName: itemMsg ? resolveSenderName(itemMsg) : undefined,
+          timestamp: itemMsg?.created_at,
+          caption: itemMsg?.message && itemMsg.message !== '📷 Photo' && itemMsg.message !== '🎥 Video' ? itemMsg.message : undefined,
+          messageId: itemMsg?.id,
+        };
+        setFallbackMediaItems([fallback]);
+        setGalleryInitialIndex(0);
+        setGalleryVisible(true);
+      }
+    },
+    [chatMediaList, resolveSenderName]
+  );
+
+  const openPhotoPreview = useCallback(
+    (url: string | null | undefined, itemMsg?: TripMessage) => {
+      openMediaGallery(url, 'image', itemMsg);
+    },
+    [openMediaGallery]
+  );
+
   // Group trip net balance for current user when isGroup === true
   const groupMyNetPaise = useMemo(() => {
     if (!isGroup) return 0;
@@ -2827,7 +2972,14 @@ export default function ChatView({
     );
   };
 
-  const effectiveSubtitle = isGroup
+  const isPersonalChat =
+    currentTrip?.trip_type === 'personal' ||
+    (currentTrip?.name || displayTitle || '').trim().toLowerCase() === 'personal expenses' ||
+    (tripMembers.length === 1 && Boolean(myMember));
+
+  const effectiveSubtitle = isPersonalChat
+    ? `Your personal log • ${tripExpenses.length} ${tripExpenses.length === 1 ? 'expense' : 'expenses'}`
+    : isGroup
     ? `${tripMembers.length} ${tripMembers.length === 1 ? 'member' : 'members'} • ${tripExpenses.length} ${tripExpenses.length === 1 ? 'expense' : 'expenses'} • Total ${formatCurrencyAmount(totalGroupSpendPaise, currentTrip?.currency)}`
     : displayPhone && displayPhone !== 'Linked Contact'
     ? `${displayPhone} • Split Your Trip`
@@ -2871,7 +3023,13 @@ export default function ChatView({
             onPress={() => router.push(`/trip/${tripId}/info`)}
           >
             <View style={[styles.headerAvatar, { backgroundColor: colors.primaryLight, overflow: 'hidden' }]}>
-              {isGroup ? (
+              {isPersonalChat && profile?.avatar_url ? (
+                <Image
+                  source={{ uri: profile.avatar_url }}
+                  style={{ width: '100%', height: '100%' }}
+                  resizeMode="cover"
+                />
+              ) : isGroup ? (
                 <TripCoverBadge
                   imageUrl={currentTrip?.image_url}
                   size={38}
@@ -2892,10 +3050,15 @@ export default function ChatView({
             </View>
 
             <View style={styles.headerTitleCol}>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                <Text style={[styles.headerTitleText, { color: colors.text }]} numberOfLines={1}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <Text style={[styles.headerTitleText, { color: colors.text, flexShrink: 1 }]} numberOfLines={1}>
                   {displayTitle}
                 </Text>
+                {isPersonalChat && (
+                  <View style={[styles.guestHeaderPill, { backgroundColor: colors.successBg }]}>
+                    <Text style={[styles.guestHeaderPillText, { color: colors.success }]}>YOU</Text>
+                  </View>
+                )}
                 {!isGroup && isGuestFriend && (
                   <View style={[styles.guestHeaderPill, { backgroundColor: colors.warningBg }]}>
                     <Text style={[styles.guestHeaderPillText, { color: colors.warning }]}>GUEST</Text>
@@ -3305,7 +3468,7 @@ export default function ChatView({
                   )}
                   <TouchableOpacity
                     activeOpacity={item.is_sent === false ? 1 : 0.9}
-                    onPress={() => item.is_sent !== false && openPhotoPreview(photoUrl || null)}
+                    onPress={() => item.is_sent !== false && openPhotoPreview(photoUrl || null, item)}
                     onLongPress={() => item.is_sent !== false && handleMessageLongPress(item, isMine)}
                     delayLongPress={280}
                   >
@@ -3379,7 +3542,7 @@ export default function ChatView({
                   )}
                   <TouchableOpacity
                     activeOpacity={isPendingUpload ? 1 : 0.88}
-                    onPress={() => !isPendingUpload && setSelectedVideoPreview(videoUrl || null)}
+                    onPress={() => !isPendingUpload && openMediaGallery(videoUrl || null, 'video', item)}
                     onLongPress={() => !isPendingUpload && handleMessageLongPress(item, isMine)}
                     delayLongPress={280}
                     style={{ position: 'relative' }}
@@ -5708,103 +5871,13 @@ export default function ChatView({
             </TouchableOpacity>
       </StandardBottomSheet>
 
-      {/* Photo Full-Screen Modal Preview */}
-      {Boolean(selectedPhotoPreview) && (
-      <Modal
-        visible={Boolean(selectedPhotoPreview)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => {
-          setSelectedPhotoPreview(null);
-          setPhotoPreviewLoading(false);
-          setPhotoPreviewError(false);
-        }}
-      >
-        <TouchableOpacity
-          activeOpacity={1}
-          style={styles.photoPreviewOverlay}
-          onPress={() => {
-            setSelectedPhotoPreview(null);
-            setPhotoPreviewLoading(false);
-            setPhotoPreviewError(false);
-          }}
-        >
-          <TouchableOpacity
-            style={[styles.photoCloseBtn, { top: Math.max(insets.top, 24) + 16 }]}
-            onPress={() => {
-              setSelectedPhotoPreview(null);
-              setPhotoPreviewLoading(false);
-              setPhotoPreviewError(false);
-            }}
-            hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
-          >
-            <Ionicons name="close-circle" size={34} color="#FFFFFF" />
-          </TouchableOpacity>
-
-          {photoPreviewLoading && (
-            <View style={{ position: 'absolute', alignItems: 'center', justifyContent: 'center' }}>
-              <ActivityIndicator size="large" color="#FFFFFF" />
-              <Text style={{ color: 'rgba(255,255,255,0.7)', fontSize: 13, marginTop: 8, fontWeight: '500' }}>
-                Loading image...
-              </Text>
-            </View>
-          )}
-
-          {photoPreviewError ? (
-            <View style={{ alignItems: 'center', justifyContent: 'center', paddingHorizontal: 32 }}>
-              <Ionicons name="image-outline" size={54} color="rgba(255,255,255,0.4)" />
-              <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '700', marginTop: 12, textAlign: 'center' }}>
-                Image Unavailable
-              </Text>
-              <Text style={{ color: 'rgba(255,255,255,0.65)', fontSize: 13, marginTop: 6, textAlign: 'center' }}>
-                Unable to load this attachment or the link has expired.
-              </Text>
-            </View>
-          ) : selectedPhotoPreview ? (
-            <Image
-              source={{ uri: selectedPhotoPreview }}
-              style={styles.fullScreenPhoto}
-              resizeMode="contain"
-              onLoadStart={() => setPhotoPreviewLoading(true)}
-              onLoadEnd={() => setPhotoPreviewLoading(false)}
-              onError={() => {
-                setPhotoPreviewLoading(false);
-                setPhotoPreviewError(true);
-              }}
-            />
-          ) : null}
-        </TouchableOpacity>
-      </Modal>
-      )}
-
-      {/* Video Full-Screen Modal Preview */}
-      {Boolean(selectedVideoPreview) && (
-        <Modal
-          visible={Boolean(selectedVideoPreview)}
-          transparent
-          animationType="fade"
-          onRequestClose={() => setSelectedVideoPreview(null)}
-        >
-          <View style={styles.photoPreviewOverlay}>
-            <TouchableOpacity
-              style={[styles.photoCloseBtn, { top: Math.max(insets.top, 24) + 16 }]}
-              onPress={() => setSelectedVideoPreview(null)}
-            >
-              <Ionicons name="close-circle" size={32} color="#FFFFFF" />
-            </TouchableOpacity>
-            {selectedVideoPreview && (
-              <SafeVideo
-                source={{ uri: selectedVideoPreview }}
-                style={styles.fullScreenPhoto}
-                resizeMode={ResizeMode.CONTAIN}
-                useNativeControls
-                shouldPlay
-                isLooping={false}
-              />
-            )}
-          </View>
-        </Modal>
-      )}
+      {/* Full-Screen Swipeable Photo & Video Media Gallery (WhatsApp / Instagram style) */}
+      <ChatMediaGalleryModal
+        visible={galleryVisible}
+        mediaItems={fallbackMediaItems.length > 0 ? fallbackMediaItems : chatMediaList}
+        initialIndex={galleryInitialIndex}
+        onClose={() => setGalleryVisible(false)}
+      />
 
       {/* Three-Dots Options Sidebar Drawer (for both Trip Chat and Normal Friend Chat) */}
       {optionsSidebarVisible && (

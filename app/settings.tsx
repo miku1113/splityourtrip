@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -36,6 +36,8 @@ import {
 } from '../src/services/blockService';
 import { useContactsStore } from '../src/features/contacts/useContactsStore';
 import { useResponsive } from '../src/theme/responsive';
+import { useUpdateStore } from '../src/features/updates/useUpdateStore';
+import { CURRENT_APP_VERSION, CURRENT_BUILD_NUMBER } from '../src/services/appUpdateService';
 
 export default function SettingsScreen() {
   const router = useRouter();
@@ -54,6 +56,57 @@ export default function SettingsScreen() {
   const [blockedModalVisible, setBlockedModalVisible] = useState(false);
   const [blockedList, setBlockedList] = useState<BlockedUserRecord[]>([]);
   const [loadingBlocked, setLoadingBlocked] = useState(false);
+
+  const {
+    isChecking: isCheckingUpdates,
+    isUpdateAvailable,
+    updateInfo,
+    checkUpdates,
+    promptUpdate,
+  } = useUpdateStore();
+
+  const handleManualCheckUpdates = async () => {
+    const res = await checkUpdates(true, false);
+    if (res?.isUpdateAvailable) {
+      promptUpdate(false);
+    } else {
+      Alert.alert(
+        'Up to Date',
+        `You are running the latest version of SplitYourTrip (v${CURRENT_APP_VERSION}).`
+      );
+    }
+  };
+
+  const switchRef = useRef<View>(null);
+  const lastToggleTimeRef = useRef(0);
+
+  const handleToggleTheme = () => {
+    const now = Date.now();
+    if (now - lastToggleTimeRef.current < 600) return;
+    lastToggleTimeRef.current = now;
+
+    if (switchRef.current?.measureInWindow) {
+      switchRef.current.measureInWindow((x, y, width, height) => {
+        if (
+          typeof x === 'number' &&
+          !isNaN(x) &&
+          typeof y === 'number' &&
+          !isNaN(y) &&
+          width > 0 &&
+          height > 0
+        ) {
+          toggleTheme({
+            x: Math.round(x + width / 2),
+            y: Math.round(y + height / 2),
+          });
+        } else {
+          toggleTheme();
+        }
+      });
+    } else {
+      toggleTheme();
+    }
+  };
 
   const handleOpenBlockedUsers = async () => {
     const currentId = user?.id || profile?.id;
@@ -225,10 +278,7 @@ export default function SettingsScreen() {
         <TouchableOpacity
           style={[styles.settingRow, { borderBottomColor: colors.borderLight }]}
           activeOpacity={0.7}
-          onPress={(e) => {
-            const { pageX, pageY } = e.nativeEvent;
-            toggleTheme({ x: pageX, y: pageY });
-          }}
+          onPress={handleToggleTheme}
         >
           <View style={styles.settingLabelRow}>
             <View
@@ -250,14 +300,14 @@ export default function SettingsScreen() {
               </Text>
             </View>
           </View>
-          <Switch
-            value={isDark}
-            onValueChange={() => {
-              toggleTheme();
-            }}
-            trackColor={{ false: '#D1D5DB', true: colors.primary }}
-            thumbColor="#FFFFFF"
-          />
+          <View ref={switchRef} collapsable={false}>
+            <Switch
+              value={isDark}
+              onValueChange={handleToggleTheme}
+              trackColor={{ false: '#D1D5DB', true: colors.primary }}
+              thumbColor="#FFFFFF"
+            />
+          </View>
         </TouchableOpacity>
 
         {/* Global Currency Preference */}
@@ -526,7 +576,11 @@ export default function SettingsScreen() {
           <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
         </TouchableOpacity>
 
-        <View style={[styles.settingRow, { borderBottomColor: colors.borderLight }]}>
+        <TouchableOpacity
+          style={[styles.settingRow, { borderBottomColor: colors.borderLight }]}
+          onPress={handleManualCheckUpdates}
+          activeOpacity={0.7}
+        >
           <View style={styles.settingLabelRow}>
             <View
               style={[
@@ -537,14 +591,40 @@ export default function SettingsScreen() {
               <Ionicons name="cube-outline" size={18} color="#A855F7" />
             </View>
             <View>
-              <Text style={[styles.settingTitle, { color: colors.text }]}>App Version</Text>
+              <Text style={[styles.settingTitle, { color: colors.text }]}>App Version & Updates</Text>
               <Text style={[styles.settingSub, { color: colors.textSecondary }]}>
-                Split Your Trip by MJ Studios
+                {isUpdateAvailable
+                  ? `New v${updateInfo?.latestVersion || ''} available on Store!`
+                  : 'Tap to check for store updates'}
               </Text>
             </View>
           </View>
-          <Text style={[styles.versionTag, { color: colors.textMuted }]}>v1.0.44 (45)</Text>
-        </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            {isCheckingUpdates ? (
+              <ActivityIndicator size="small" color={colors.primary} />
+            ) : isUpdateAvailable ? (
+              <View
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  backgroundColor: colors.successBg,
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  borderRadius: 12,
+                  gap: 4,
+                }}
+              >
+                <Ionicons name="rocket-outline" size={13} color={colors.success} />
+                <Text style={{ color: colors.success, fontSize: 12, fontWeight: '700' }}>Update</Text>
+              </View>
+            ) : (
+              <Text style={[styles.versionTag, { color: colors.textMuted }]}>
+                v{CURRENT_APP_VERSION} ({CURRENT_BUILD_NUMBER})
+              </Text>
+            )}
+            <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+          </View>
+        </TouchableOpacity>
 
         <View style={styles.settingRow}>
           <View style={styles.settingLabelRow}>

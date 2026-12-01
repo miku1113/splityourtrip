@@ -75,12 +75,16 @@ jobs:
         run: |
           BUILD_NUM="${{ github.event.inputs.build_number }}"
           if [ -z "$BUILD_NUM" ]; then
-            BUILD_NUM=$(node -p "require('./app.json').expo.ios?.buildNumber || 59")
+            BUILD_NUM=$(node -p "require('./app.json').expo.ios?.buildNumber || 80")
           fi
-          APP_VERSION=$(node -p "require('./app.json').expo.version || '1.0.59'")
+          APP_VERSION=$(node -p "require('./app.json').expo.version || '1.0.80'")
           echo "Setting iOS build number to: $BUILD_NUM and marketing version to: $APP_VERSION"
           echo "BUILD_NUM=$BUILD_NUM" >> $GITHUB_ENV
           echo "APP_VERSION=$APP_VERSION" >> $GITHUB_ENV
+
+          # Synchronize all configuration files before building
+          node scripts/sync-version.js "$APP_VERSION" "$BUILD_NUM"
+
           cd ios
           xcrun agvtool new-version -all "$BUILD_NUM"
           xcrun agvtool new-marketing-version "$APP_VERSION"

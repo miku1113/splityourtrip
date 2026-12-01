@@ -41,9 +41,11 @@ import { calculateSettlement } from '../../../src/services/settle';
 import { formatCurrencyAmount } from '../../../src/services/currency';
 import { theme } from '../../../src/theme/colors';
 import { useTheme } from '../../../src/theme/useThemeStore';
+import { useResponsive } from '../../../src/theme/responsive';
 import TripCoverBadge from '../../../src/components/TripCoverBadge';
 import { DraggableBottomSheet } from '../../../src/components/DraggableBottomSheet';
 import { useUpiPaymentStore } from '../../../src/features/settlements/useUpiPaymentStore';
+import { TripMember } from '../../../src/types/database';
 
 type InfoTabKey = 'expenses' | 'members' | 'balances' | 'settle';
 
@@ -54,6 +56,8 @@ export default function TripInfoScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
+  const { isSmall } = useResponsive();
+  const primaryBtnFg = isDark ? (colors.textOnSilver || '#B5504F') : '#FFFFFF';
   const { user, profile } = useAuthStore();
   const currentUserPhone =
     profile?.phone_number || (user as any)?.phone || (user as any)?.user_metadata?.phone_number;
@@ -70,6 +74,8 @@ export default function TripInfoScreen() {
     findContactByPhone,
     searchRegisteredUsers,
     generateInviteCode,
+    findOrCreateFriendSplitTrip,
+    getOrCreatePersonalTrip,
   } = useTripStore();
   const {
     contacts: storeContacts,
@@ -114,6 +120,7 @@ export default function TripInfoScreen() {
   const [addingGuestSuccess, setAddingGuestSuccess] = useState<string | null>(null);
   const [addedIds, setAddedIds] = useState<Record<string, boolean>>({});
   const [addingMemberId, setAddingMemberId] = useState<string | null>(null);
+  const [openingMemberChatId, setOpeningMemberChatId] = useState<string | null>(null);
   const [inviteCode, setInviteCode] = useState<string | null>(null);
 
   // Navigation lock & active action state
@@ -181,7 +188,9 @@ export default function TripInfoScreen() {
         setActiveTab(tab as InfoTabKey);
       }
       if (id) {
-        loadTripDetails(id);
+        loadTripDetails(id).then(() => {
+          loadFriendSplitData();
+        }).catch(() => {});
       }
     }, [id, tab, loadTripDetails])
   );
@@ -353,9 +362,13 @@ export default function TripInfoScreen() {
             description: exp.description,
             amount: amt,
             currency: t.currency || trip.currency || 'INR',
+            payment_mode: exp.payment_mode,
             paid_by: exp.paid_by,
-            payerName: exp.payerName || (isPayerMe ? 'You' : fMember.display_name),
+            payerName: isPayerMe ? 'You' : (exp.payerName || fMember.display_name),
             isMine: isPayerMe,
+            is_paused: Boolean(exp.is_paused || (exp as any).status === 'paused' || exp.is_disputed),
+            is_disputed: Boolean(exp.is_disputed),
+            status: (exp as any).status,
             split_count: expSplits.length || tMembers.length,
             category: exp.category || 'General',
             impact_paise: impactPaise,
@@ -363,6 +376,10 @@ export default function TripInfoScreen() {
           });
         }
       }
+
+      collectedExpenses.sort(
+        (a, b) => new Date(b.created_at || 0).getTime() - new Date(a.created_at || 0).getTime()
+      );
 
       setFriendNetPaise(totalNet);
       setFriendSharedExpenses(collectedExpenses);
@@ -425,18 +442,20 @@ export default function TripInfoScreen() {
 
   const effectiveBalances = React.useMemo(() => {
     if (!isFriendSplit) return balances;
+    const myDirectMember = effectiveMembers[0];
+    const friendDirectMember = effectiveMembers[1];
     const myPaid = friendSharedExpenses
-      .filter(e => e.isMine || e.payerName === 'You')
+      .filter(e => !e.is_paused && !e.is_disputed && (e.isMine || e.payerName === 'You'))
       .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
     const friendPaid = friendSharedExpenses
-      .filter(e => !e.isMine && e.payerName !== 'You')
+      .filter(e => !e.is_paused && !e.is_disputed && !e.isMine && e.payerName !== 'You')
       .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
     return [
       {
         id: 'bal_me',
         trip_id: id,
-        member_id: user?.id || 'me',
+        member_id: myDirectMember?.id || user?.id || 'me',
         display_name: 'You',
         total_paid: myPaid,
         total_share: 0,
@@ -446,36 +465,41 @@ export default function TripInfoScreen() {
       {
         id: 'bal_friend',
         trip_id: id,
-        member_id: friendMemberObj?.id || 'friend',
+        member_id: friendDirectMember?.id || friendMemberObj?.id || 'friend',
         display_name: cleanFriendName,
         total_paid: friendPaid,
         total_share: 0,
         net_balance: -friendNetPaise,
-        is_guest: Boolean(friendMemberObj?.is_guest),
+        is_guest: Boolean(friendDirectMember?.is_guest ?? friendMemberObj?.is_guest),
       },
     ];
-  }, [isFriendSplit, balances, friendSharedExpenses, id, user?.id, friendNetPaise, friendMemberObj, cleanFriendName]);
+  }, [isFriendSplit, balances, effectiveMembers, friendSharedExpenses, id, user?.id, friendNetPaise, friendMemberObj, cleanFriendName]);
 
   const effectiveSettlements = React.useMemo(() => {
     if (!isFriendSplit) return settlements;
     if (friendNetPaise === 0) return [];
+    const myDirectId = effectiveMembers[0]?.id || user?.id || 'me';
+    const friendDirectId = effectiveMembers[1]?.id || friendMemberObj?.id || 'friend';
     return [
       {
-        from: friendNetPaise > 0 ? (friendMemberObj?.id || 'friend') : (user?.id || 'me'),
-        to: friendNetPaise > 0 ? (user?.id || 'me') : (friendMemberObj?.id || 'friend'),
+        from: friendNetPaise > 0 ? friendDirectId : myDirectId,
+        to: friendNetPaise > 0 ? myDirectId : friendDirectId,
         amount: Math.abs(friendNetPaise),
       },
     ];
-  }, [isFriendSplit, settlements, friendNetPaise, friendMemberObj, user?.id]);
+  }, [isFriendSplit, settlements, effectiveMembers, friendNetPaise, friendMemberObj, user?.id]);
 
   const effectiveMemberNamesMap: Record<string, string> = React.useMemo(() => {
     if (!isFriendSplit) return memberNamesMap;
+    const myDirectId = effectiveMembers[0]?.id || user?.id || 'me';
+    const friendDirectId = effectiveMembers[1]?.id || friendMemberObj?.id || 'friend';
     return {
+      [myDirectId]: 'You',
+      [friendDirectId]: cleanFriendName,
       [user?.id || 'me']: 'You',
-      [friendMemberObj?.id || 'friend']: cleanFriendName,
       ...(friendMemberObj?.id ? { [friendMemberObj.id]: cleanFriendName } : {}),
     };
-  }, [isFriendSplit, memberNamesMap, user?.id, friendMemberObj, cleanFriendName]);
+  }, [isFriendSplit, memberNamesMap, effectiveMembers, user?.id, friendMemberObj, cleanFriendName]);
 
   // Automatically ensure phone contacts are loaded when Add Member or Link Contact modal opens
   useEffect(() => {
@@ -636,20 +660,17 @@ export default function TripInfoScreen() {
   };
 
   const handleShareSummary = async () => {
-    const paidByMembers = members.map(m => {
-      const b = balances.find(row => row.member_id === m.id);
-      return {
-        name: m.display_name,
-        amountPaise: b ? b.total_paid : 0,
-      };
-    });
+    const paidByMembers = effectiveBalances.map(b => ({
+      name: b.display_name,
+      amountPaise: b.total_paid || 0,
+    }));
 
     const msg = generateSettlementWhatsAppMessage({
-      tripName: trip.name,
-      totalSpentPaise,
+      tripName: isFriendSplit ? `Split with ${cleanFriendName}` : trip.name,
+      totalSpentPaise: effectiveTotalSpentPaise,
       paidByMembers,
-      settlements,
-      memberNames: memberNamesMap,
+      settlements: effectiveSettlements,
+      memberNames: effectiveMemberNamesMap,
       currencyCode: trip.currency,
     });
 
@@ -659,6 +680,75 @@ export default function TripInfoScreen() {
       });
     } catch {}
   };
+
+  const handleOpenMemberChat = useCallback(
+    async (member: TripMember, isSelfMember: boolean) => {
+      if (openingMemberChatId) return;
+      setOpeningMemberChatId(member.id);
+      try {
+        if (isSelfMember) {
+          const personalTrip = await getOrCreatePersonalTrip();
+          if (personalTrip) {
+            router.push(`/trip/${personalTrip.id}`);
+          }
+          return;
+        }
+
+        if (isFriendSplit && id) {
+          AppStorage.setItem(`@splityourtrip_last_read_${id}`, String(Date.now())).catch(() => {});
+          router.push(`/trip/${id}`);
+          return;
+        }
+
+        const cleanPhone = member.phone_number ? normalizePhone(member.phone_number) : '';
+        const cleanMemberName = (member.display_name || '').trim().toLowerCase();
+        const matchedContact = storeContacts.find(
+          c =>
+            (member.profile_id && c.profileId === member.profile_id) ||
+            (cleanPhone && c.cleanPhone === cleanPhone) ||
+            (cleanMemberName && c.name.trim().toLowerCase() === cleanMemberName)
+        );
+
+        const existingTripId = matchedContact?.defaultTripId;
+        if (existingTripId) {
+          AppStorage.setItem(`@splityourtrip_last_read_${existingTripId}`, String(Date.now())).catch(() => {});
+          router.push(`/trip/${existingTripId}`);
+          return;
+        }
+
+        const phoneText =
+          member.phone_number && member.phone_number !== 'Linked Contact'
+            ? member.phone_number
+            : matchedContact?.phoneNumber;
+
+        const targetTrip = await findOrCreateFriendSplitTrip({
+          id: matchedContact?.id || member.id,
+          name: member.display_name,
+          phoneNumber: phoneText || undefined,
+          profileId: member.profile_id || matchedContact?.profileId || undefined,
+          isGuest: Boolean(member.is_guest && !phoneText && !member.profile_id),
+        });
+
+        if (targetTrip) {
+          AppStorage.setItem(`@splityourtrip_last_read_${targetTrip.id}`, String(Date.now())).catch(() => {});
+          router.push(`/trip/${targetTrip.id}`);
+        }
+      } catch (err) {
+        console.log('Error opening member chat:', err);
+      } finally {
+        setOpeningMemberChatId(null);
+      }
+    },
+    [
+      openingMemberChatId,
+      getOrCreatePersonalTrip,
+      isFriendSplit,
+      id,
+      storeContacts,
+      findOrCreateFriendSplitTrip,
+      router,
+    ]
+  );
 
   const handleRecordDirectSettlement = async (
     fromMemberId: string,
@@ -907,7 +997,7 @@ export default function TripInfoScreen() {
         <View style={styles.headerRightActions}>
           {!isFriendSplit && inviteCode ? (
             <TouchableOpacity
-              style={styles.headerCodeBadge}
+              style={[styles.headerCodeBadge, { backgroundColor: colors.primaryLight }]}
               onPress={() => {
                 Share.share({
                   title: `Join "${trip.name}" on SplitYourTrip`,
@@ -915,8 +1005,8 @@ export default function TripInfoScreen() {
                 });
               }}
             >
-              <Ionicons name="share-social-outline" size={13} color="#FFFFFF" />
-              <Text style={styles.headerCodeBadgeText}>{inviteCode}</Text>
+              <Ionicons name="share-social-outline" size={13} color={colors.primary} />
+              <Text style={[styles.headerCodeBadgeText, { color: colors.primary }]}>{inviteCode}</Text>
             </TouchableOpacity>
           ) : null}
 
@@ -980,14 +1070,22 @@ export default function TripInfoScreen() {
           ]}
           onPress={() => setActiveTab('expenses')}
         >
+          <Ionicons
+            name="receipt-outline"
+            size={16}
+            color={activeTab === 'expenses' ? colors.primary : colors.textSecondary}
+          />
           <Text
             style={[
               styles.tabText,
               { color: activeTab === 'expenses' ? colors.primary : colors.textSecondary },
               activeTab === 'expenses' && styles.tabTextActive,
             ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit={true}
+            minimumFontScale={0.75}
           >
-            🧾 Expenses ({effectiveExpenses.length})
+            Expenses ({effectiveExpenses.length})
           </Text>
         </TouchableOpacity>
 
@@ -998,14 +1096,22 @@ export default function TripInfoScreen() {
           ]}
           onPress={() => setActiveTab('members')}
         >
+          <Ionicons
+            name="people-outline"
+            size={16}
+            color={activeTab === 'members' ? colors.primary : colors.textSecondary}
+          />
           <Text
             style={[
               styles.tabText,
               { color: activeTab === 'members' ? colors.primary : colors.textSecondary },
               activeTab === 'members' && styles.tabTextActive,
             ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit={true}
+            minimumFontScale={0.75}
           >
-            👥 Members ({effectiveMembers.length})
+            Members ({effectiveMembers.length})
           </Text>
         </TouchableOpacity>
 
@@ -1016,14 +1122,22 @@ export default function TripInfoScreen() {
           ]}
           onPress={() => setActiveTab('balances')}
         >
+          <Ionicons
+            name="scale-outline"
+            size={16}
+            color={activeTab === 'balances' ? colors.primary : colors.textSecondary}
+          />
           <Text
             style={[
               styles.tabText,
               { color: activeTab === 'balances' ? colors.primary : colors.textSecondary },
               activeTab === 'balances' && styles.tabTextActive,
             ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit={true}
+            minimumFontScale={0.75}
           >
-            ⚖️ Balances
+            Balances
           </Text>
         </TouchableOpacity>
 
@@ -1034,14 +1148,22 @@ export default function TripInfoScreen() {
           ]}
           onPress={() => setActiveTab('settle')}
         >
+          <Ionicons
+            name="cash-outline"
+            size={16}
+            color={activeTab === 'settle' ? colors.primary : colors.textSecondary}
+          />
           <Text
             style={[
               styles.tabText,
               { color: activeTab === 'settle' ? colors.primary : colors.textSecondary },
               activeTab === 'settle' && styles.tabTextActive,
             ]}
+            numberOfLines={1}
+            adjustsFontSizeToFit={true}
+            minimumFontScale={0.75}
           >
-            🤝 Settle Up
+            Settle Up
           </Text>
         </TouchableOpacity>
       </View>
@@ -1049,13 +1171,20 @@ export default function TripInfoScreen() {
       {/* TAB 0: EXPENSES (Paginated by 10, single loading indicator, tap opens expense details) */}
       {activeTab === 'expenses' && (
         <View style={styles.tabContainer}>
-          <View style={styles.memberActionRow}>
+          <View style={[styles.memberActionRow, { maxWidth: 840, width: '100%', alignSelf: 'center', paddingHorizontal: isSmall ? 12 : 16 }]}>
             <TouchableOpacity
               style={[styles.addMemberBtn, { backgroundColor: colors.primary }]}
               onPress={() => router.push(`/trip/${id}/add`)}
             >
-              <Ionicons name="add" size={19} color={colors.textOnSilver || '#B5504F'} />
-              <Text style={[styles.addMemberBtnText, { color: colors.textOnSilver || '#B5504F' }]}>Add Expense</Text>
+              <Ionicons name="add" size={19} color={primaryBtnFg} />
+              <Text
+                style={[styles.addMemberBtnText, { color: primaryBtnFg }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit={true}
+                minimumFontScale={0.8}
+              >
+                Add Expense
+              </Text>
             </TouchableOpacity>
 
             <TouchableOpacity
@@ -1066,12 +1195,19 @@ export default function TripInfoScreen() {
               onPress={handleShareSummary}
             >
               <Ionicons name="logo-whatsapp" size={17} color="#25D366" />
-              <Text style={[styles.shareCodeText, { color: colors.text }]}>Share Summary</Text>
+              <Text
+                style={[styles.shareCodeText, { color: colors.text }]}
+                numberOfLines={1}
+                adjustsFontSizeToFit={true}
+                minimumFontScale={0.8}
+              >
+                Share Summary
+              </Text>
             </TouchableOpacity>
           </View>
 
           {/* Expense Filter Tabs (All / Active / Paused) */}
-          <View style={styles.expenseSubFilterRow}>
+          <View style={[styles.expenseSubFilterRow, { maxWidth: 840, width: '100%', alignSelf: 'center', paddingHorizontal: 16, marginTop: 8 }]}>
             <TouchableOpacity
               style={[
                 styles.expenseSubFilterTab,
@@ -1127,7 +1263,7 @@ export default function TripInfoScreen() {
           <FlatList
             data={filteredExpenses.slice(0, expensesVisibleCount)}
             keyExtractor={item => item.id}
-            contentContainerStyle={styles.listContent}
+            contentContainerStyle={[styles.listContent, { maxWidth: 840, width: '100%', alignSelf: 'center' }]}
             onEndReached={() => {
               if (expensesVisibleCount < filteredExpenses.length && !expensesLoadingMore) {
                 setExpensesLoadingMore(true);
@@ -1251,7 +1387,7 @@ export default function TripInfoScreen() {
                       </View>
                     )}
                   </View>
-                  <Text style={[styles.expMetaText, { color: colors.textSecondary }]}>
+                  <Text style={[styles.expMetaText, { color: colors.textSecondary }]} numberOfLines={1} ellipsizeMode="tail">
                     Paid by <Text style={{ fontWeight: '700', color: colors.text }}>{item.payerName}</Text>{' '}
                     • {(item.payment_mode || item.currency || 'INR').toUpperCase()}
                   </Text>
@@ -1283,13 +1419,13 @@ export default function TripInfoScreen() {
       {activeTab === 'members' && (
         <View style={styles.tabContainer}>
           {!isFriendSplit && (
-            <View style={styles.memberActionRow}>
+            <View style={[styles.memberActionRow, { maxWidth: 840, width: '100%', alignSelf: 'center', paddingHorizontal: isSmall ? 12 : 16 }]}>
               <TouchableOpacity
                 style={[styles.addMemberBtn, { backgroundColor: colors.primary }]}
                 onPress={() => setMemberModalOpen(true)}
               >
-                <Ionicons name="person-add" size={18} color={colors.textOnSilver || '#B5504F'} />
-                <Text style={[styles.addMemberBtnText, { color: colors.textOnSilver || '#B5504F' }]}>Add / Search Members</Text>
+                <Ionicons name="person-add" size={18} color={primaryBtnFg} />
+                <Text style={[styles.addMemberBtnText, { color: primaryBtnFg }]}>Add / Search Members</Text>
               </TouchableOpacity>
 
               {inviteCode && (
@@ -1314,9 +1450,9 @@ export default function TripInfoScreen() {
           <FlatList
             data={effectiveMembers.slice(0, membersVisibleCount)}
             keyExtractor={item => item.id}
-            contentContainerStyle={styles.listContent}
+            contentContainerStyle={[styles.listContent, { maxWidth: 840, width: '100%', alignSelf: 'center' }]}
             onEndReached={() => {
-              if (membersVisibleCount < members.length && !membersLoadingMore) {
+              if (membersVisibleCount < effectiveMembers.length && !membersLoadingMore) {
                 setMembersLoadingMore(true);
                 setTimeout(() => {
                   setMembersVisibleCount(prev => prev + PAGE_SIZE);
@@ -1336,7 +1472,7 @@ export default function TripInfoScreen() {
               ) : null
             }
             ListFooterComponent={
-              membersVisibleCount < members.length ? (
+              membersVisibleCount < effectiveMembers.length ? (
                 <TouchableOpacity
                   style={[
                     styles.loadMoreBtn,
@@ -1359,7 +1495,7 @@ export default function TripInfoScreen() {
                     </View>
                   ) : (
                     <Text style={[styles.loadMoreText, { color: colors.primary }]}>
-                      Load More ({members.length - membersVisibleCount} remaining)
+                      Load More ({effectiveMembers.length - membersVisibleCount} remaining)
                     </Text>
                   )}
                 </TouchableOpacity>
@@ -1374,9 +1510,22 @@ export default function TripInfoScreen() {
                 item.phone_number && item.phone_number !== 'Linked Contact'
                   ? item.phone_number
                   : null;
+              const myCurrentMember = findMyMember(effectiveMembers, user?.id, currentUserPhone);
+              const isSelf =
+                Boolean(myCurrentMember && item.id === myCurrentMember.id) ||
+                Boolean(user?.id && (item.profile_id === user.id || item.user_id === user.id)) ||
+                Boolean(
+                  currentUserPhone &&
+                    item.phone_number &&
+                    normalizePhone(item.phone_number) === normalizePhone(currentUserPhone)
+                );
+              const isOpeningChat = openingMemberChatId === item.id;
 
               return (
-                <View
+                <TouchableOpacity
+                  activeOpacity={0.78}
+                  disabled={Boolean(openingMemberChatId)}
+                  onPress={() => handleOpenMemberChat(item, isSelf)}
                   style={[
                     styles.memberCard,
                     { backgroundColor: colors.card, borderColor: colors.border },
@@ -1418,10 +1567,22 @@ export default function TripInfoScreen() {
                   </View>
 
                   <View style={styles.memberDetails}>
-                    <View style={styles.memberNameRow}>
-                      <Text style={[styles.memberName, { color: colors.text }]}>
+                    <View style={[styles.memberNameRow, { flexWrap: 'wrap' }]}>
+                      <Text style={[styles.memberName, { color: colors.text, flexShrink: 1 }]} numberOfLines={1}>
                         {item.display_name}
                       </Text>
+                      {isSelf && (
+                        <View
+                          style={[
+                            styles.adminBadge,
+                            { backgroundColor: colors.successBg },
+                          ]}
+                        >
+                          <Text style={[styles.adminBadgeText, { color: colors.success }]}>
+                            You
+                          </Text>
+                        </View>
+                      )}
                       {item.role === 'admin' && (
                         <View
                           style={[
@@ -1436,7 +1597,7 @@ export default function TripInfoScreen() {
                       )}
                     </View>
 
-                    <View style={styles.memberSubRow}>
+                    <View style={[styles.memberSubRow, { flexWrap: 'wrap' }]}>
                       {displayPhoneText ? (
                         <View style={styles.phoneTag}>
                           <Ionicons name="call-outline" size={11} color={colors.textSecondary} />
@@ -1488,42 +1649,51 @@ export default function TripInfoScreen() {
                     </View>
                   </View>
 
-                  {item.role !== 'admin' && (
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                      {isUnlinkedGuest && (
-                        <TouchableOpacity
-                          style={[
-                            styles.memberInviteBtn,
-                            { backgroundColor: colors.primary, marginLeft: 0 },
-                          ]}
-                          onPress={() => {
-                            setLinkContactSearch('');
-                            setLinkContactsVisibleCount(PAGE_SIZE);
-                            setLinkingGuestMember({ id: item.id, name: item.display_name });
-                          }}
-                        >
-                          <Ionicons name="link-outline" size={14} color={colors.textOnSilver || '#B5504F'} />
-                          <Text style={[styles.memberInviteBtnText, { color: colors.textOnSilver || '#B5504F' }]}>Link</Text>
-                        </TouchableOpacity>
-                      )}
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 8 }}>
+                    {item.role !== 'admin' && isUnlinkedGuest && (
+                      <TouchableOpacity
+                        style={[
+                          styles.memberInviteBtn,
+                          { backgroundColor: colors.primary, marginLeft: 0 },
+                        ]}
+                        onPress={e => {
+                          e.stopPropagation();
+                          setLinkContactSearch('');
+                          setLinkContactsVisibleCount(PAGE_SIZE);
+                          setLinkingGuestMember({ id: item.id, name: item.display_name });
+                        }}
+                      >
+                        <Ionicons name="link-outline" size={14} color={primaryBtnFg} />
+                        <Text style={[styles.memberInviteBtnText, { color: primaryBtnFg }]}>Link</Text>
+                      </TouchableOpacity>
+                    )}
 
-                      {!isAppUser && (
-                        <TouchableOpacity
-                          style={[
-                            styles.memberInviteBtn,
-                            { backgroundColor: '#25D366', marginLeft: 0 },
-                          ]}
-                          onPress={() =>
-                            handleInviteContact(item.display_name, displayPhoneText)
-                          }
-                        >
-                          <Ionicons name="logo-whatsapp" size={14} color="#FFFFFF" />
-                          <Text style={styles.memberInviteBtnText}>Invite</Text>
-                        </TouchableOpacity>
-                      )}
-                    </View>
-                  )}
-                </View>
+                    {item.role !== 'admin' && !isAppUser && (
+                      <TouchableOpacity
+                        style={[
+                          styles.memberInviteBtn,
+                          { backgroundColor: '#25D366', marginLeft: 0 },
+                        ]}
+                        onPress={e => {
+                          e.stopPropagation();
+                          handleInviteContact(item.display_name, displayPhoneText);
+                        }}
+                      >
+                        <Ionicons name="logo-whatsapp" size={14} color="#FFFFFF" />
+                        <Text style={styles.memberInviteBtnText}>Invite</Text>
+                      </TouchableOpacity>
+                    )}
+
+                    {isOpeningChat ? (
+                      <ActivityIndicator size="small" color={colors.primary} style={{ marginLeft: 2 }} />
+                    ) : (
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+                        <Ionicons name="chatbubble-ellipses-outline" size={17} color={colors.primary} />
+                        <Ionicons name="chevron-forward" size={16} color={colors.textMuted} />
+                      </View>
+                    )}
+                  </View>
+                </TouchableOpacity>
               );
             }}
           />
@@ -1532,10 +1702,18 @@ export default function TripInfoScreen() {
 
       {/* TAB 2: BALANCES (Paginated by 10) */}
       {activeTab === 'balances' && (
-        <ScrollView contentContainerStyle={styles.listContent}>
+        <ScrollView contentContainerStyle={[styles.listContent, { maxWidth: 840, width: '100%', alignSelf: 'center' }]}>
           {effectiveBalances.slice(0, balancesVisibleCount).map(b => {
             const isOwed = b.net_balance > 0;
             const isZero = b.net_balance === 0;
+            const myDirectMember = findMyMember(effectiveMembers, user?.id, currentUserPhone);
+            const isSelfBalance =
+              b.display_name?.trim().toLowerCase() === 'you' ||
+              Boolean(myDirectMember && (b.member_id === myDirectMember.id || (myDirectMember.profile_id && b.member_id === myDirectMember.profile_id))) ||
+              Boolean(user?.id && b.member_id === user.id);
+            const showYouSuffix =
+              isSelfBalance &&
+              !b.display_name?.toLowerCase().includes('you');
 
             return (
               <View
@@ -1546,9 +1724,11 @@ export default function TripInfoScreen() {
                 ]}
               >
                 <View style={styles.balanceInfo}>
-                  <Text style={[styles.balanceMemberName, { color: colors.text }]}>
-                    {b.display_name} {b.is_guest ? '(Guest)' : ''}
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <Text style={[styles.balanceMemberName, { color: colors.text, flexShrink: 1 }]}>
+                      {b.display_name}{showYouSuffix ? ' (You)' : ''} {b.is_guest ? '(Guest)' : ''}
+                    </Text>
+                  </View>
                   <Text style={[styles.balanceSub, { color: colors.textSecondary }]}>
                     Paid {formatCurrencyAmount(b.total_paid, trip.currency)} • Share{' '}
                     {formatCurrencyAmount(b.total_share, trip.currency)}
@@ -1565,6 +1745,9 @@ export default function TripInfoScreen() {
                         ? { color: colors.textSecondary }
                         : { color: colors.danger },
                     ]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit={true}
+                    minimumFontScale={0.72}
                   >
                     {isOwed
                       ? `+${formatCurrencyAmount(b.net_balance, trip.currency)}`
@@ -1596,7 +1779,7 @@ export default function TripInfoScreen() {
 
       {/* TAB 3: SETTLE UP (Paginated by 10) */}
       {activeTab === 'settle' && (
-        <ScrollView contentContainerStyle={styles.listContent}>
+        <ScrollView contentContainerStyle={[styles.listContent, { maxWidth: 840, width: '100%', alignSelf: 'center' }]}>
           <View
             style={[
               styles.settleBanner,
@@ -1627,8 +1810,19 @@ export default function TripInfoScreen() {
           ) : (
             <>
               {effectiveSettlements.slice(0, settleVisibleCount).map((s, idx) => {
-                const fromName = effectiveMemberNamesMap[s.from] || 'Member';
-                const toName = effectiveMemberNamesMap[s.to] || 'Member';
+                const myDirectMember = findMyMember(effectiveMembers, user?.id, currentUserPhone);
+                const rawFromName = effectiveMemberNamesMap[s.from] || 'Member';
+                const rawToName = effectiveMemberNamesMap[s.to] || 'Member';
+                const isFromMe =
+                  rawFromName.trim().toLowerCase() === 'you' ||
+                  Boolean(myDirectMember && s.from === myDirectMember.id) ||
+                  Boolean(user?.id && s.from === user.id);
+                const isToMe =
+                  rawToName.trim().toLowerCase() === 'you' ||
+                  Boolean(myDirectMember && s.to === myDirectMember.id) ||
+                  Boolean(user?.id && s.to === user.id);
+                const fromName = isFromMe && !rawFromName.toLowerCase().includes('you') ? `${rawFromName} (You)` : rawFromName;
+                const toName = isToMe && !rawToName.toLowerCase().includes('you') ? `${rawToName} (You)` : rawToName;
 
                 return (
                   <View
@@ -1643,12 +1837,17 @@ export default function TripInfoScreen() {
                         <Text style={styles.bold}>{fromName}</Text> owes{' '}
                         <Text style={styles.bold}>{toName}</Text>
                       </Text>
-                      <Text style={[styles.settleAmount, { color: colors.text }]}>
+                      <Text
+                        style={[styles.settleAmount, { color: colors.text }]}
+                        numberOfLines={1}
+                        adjustsFontSizeToFit={true}
+                        minimumFontScale={0.72}
+                      >
                         {formatCurrencyAmount(s.amount, trip.currency)}
                       </Text>
                     </View>
 
-                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 }}>
                       <TouchableOpacity
                         style={[
                           styles.payCashBtn,
@@ -1679,8 +1878,8 @@ export default function TripInfoScreen() {
                         style={[styles.payUpiBtn, { backgroundColor: colors.primary }]}
                         onPress={() => handlePayViaUpi(s.amount, toName, s.from, s.to)}
                       >
-                        <Ionicons name="flash" size={15} color={colors.textOnSilver || '#B5504F'} />
-                        <Text style={[styles.payUpiBtnText, { color: colors.textOnSilver || '#B5504F' }]}>Pay UPI</Text>
+                        <Ionicons name="flash" size={15} color={primaryBtnFg} />
+                        <Text style={[styles.payUpiBtnText, { color: primaryBtnFg }]}>Pay UPI</Text>
                       </TouchableOpacity>
                     </View>
                   </View>
@@ -1715,7 +1914,7 @@ export default function TripInfoScreen() {
             setRegisteredUsers([]);
           }}
           maxHeight="90%"
-          sheetStyle={{ paddingBottom: 20 }}
+          sheetStyle={{ maxWidth: 640, alignSelf: 'center', width: '100%', paddingBottom: 20 }}
         >
               <View style={[styles.modalHeaderRow, { borderBottomColor: colors.border }]}>
                 <View>
@@ -2130,7 +2329,7 @@ export default function TripInfoScreen() {
           visible={Boolean(linkingGuestMember)}
           onClose={() => setLinkingGuestMember(null)}
           maxHeight="88%"
-          sheetStyle={{ paddingBottom: 20 }}
+          sheetStyle={{ maxWidth: 640, alignSelf: 'center', width: '100%', paddingBottom: 20 }}
         >
               <View style={[styles.modalHeaderRow, { borderBottomColor: colors.border }]}>
                 <View style={{ flex: 1 }}>
@@ -2406,7 +2605,7 @@ export default function TripInfoScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.sidebarMenuTitle, { color: colors.text }]}>Expenses</Text>
                     <Text style={[styles.sidebarMenuSub, { color: colors.textSecondary }]}>
-                      {expenses.length} expenses logged
+                      {effectiveExpenses.length} expenses logged
                     </Text>
                   </View>
                   <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
@@ -2425,7 +2624,7 @@ export default function TripInfoScreen() {
                   <View style={{ flex: 1 }}>
                     <Text style={[styles.sidebarMenuTitle, { color: colors.text }]}>Members</Text>
                     <Text style={[styles.sidebarMenuSub, { color: colors.textSecondary }]}>
-                      {members.length} members in trip
+                      {effectiveMembers.length} {effectiveMembers.length === 1 ? 'member' : 'members'} in {isFriendSplit ? 'split' : 'trip'}
                     </Text>
                   </View>
                   <Ionicons name="chevron-forward" size={18} color={colors.textMuted} />
@@ -2761,11 +2960,16 @@ const styles = StyleSheet.create({
   tabBar: {
     flexDirection: 'row',
     borderBottomWidth: 1,
+    paddingHorizontal: 4,
   },
   tabItem: {
     flex: 1,
-    paddingVertical: 13,
+    flexDirection: 'column',
+    gap: 3,
+    paddingVertical: 10,
+    paddingHorizontal: 4,
     alignItems: 'center',
+    justifyContent: 'center',
     borderBottomWidth: 2,
     borderBottomColor: 'transparent',
   },
@@ -2773,8 +2977,9 @@ const styles = StyleSheet.create({
     borderBottomColor: theme.colors.primary,
   },
   tabText: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: '600',
+    textAlign: 'center',
   },
   tabTextActive: {
     fontWeight: '800',
@@ -2959,14 +3164,17 @@ const styles = StyleSheet.create({
   },
   settleCard: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: 10,
     padding: 14,
     borderRadius: 14,
     borderWidth: 1,
   },
   settleCardInfo: {
     flex: 1,
+    minWidth: 140,
   },
   settleRoute: {
     fontSize: 14,
@@ -3221,9 +3429,10 @@ const styles = StyleSheet.create({
   },
   expenseSubFilterRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
     gap: 8,
-    marginBottom: 12,
+    marginBottom: 4,
   },
   expenseSubFilterTab: {
     paddingHorizontal: 12,

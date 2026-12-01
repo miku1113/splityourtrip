@@ -5638,7 +5638,7 @@ export const useTripStore = create<TripStoreState>((set, get) => ({
       if (tripReloadTimer) clearTimeout(tripReloadTimer);
       tripReloadTimer = setTimeout(() => {
         tripReloadTimer = null;
-        get().loadTripDetails(tripId);
+        Promise.resolve(get().loadTripDetails(tripId)).catch(() => {});
       }, delayMs);
     };
 

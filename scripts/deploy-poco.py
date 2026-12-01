@@ -67,6 +67,23 @@ def scan_open_port(ip):
 
 def fetch_latest_release_apk():
     os.makedirs(LOCAL_APK_DIR, exist_ok=True)
+
+    # 1. First check if a fresh locally built APK matches the project version in app.json
+    try:
+        app_json_path = os.path.join(os.path.dirname(__file__), "..", "app.json")
+        if os.path.exists(app_json_path):
+            with open(app_json_path, "r", encoding="utf-8") as f:
+                app_data = json.load(f)
+                proj_ver = app_data.get("expo", {}).get("version")
+                if proj_ver:
+                    local_ver_apk = os.path.join(LOCAL_APK_DIR, f"SplitYourTrip-v{proj_ver}.apk")
+                    if os.path.exists(local_ver_apk) and os.path.getsize(local_ver_apk) > 10000000:
+                        size_mb = round(os.path.getsize(local_ver_apk) / (1024 * 1024), 1)
+                        print(f"[+] Using freshly built local APK (v{proj_ver}): {local_ver_apk} ({size_mb} MB)")
+                        return local_ver_apk
+    except Exception as e:
+        print(f"[-] Note checking local project version: {e}")
+
     url = f"https://api.github.com/repos/{REPO_OWNER}/{REPO_NAME}/releases?per_page=5"
     req = urllib.request.Request(url, headers={"User-Agent": "SplitYourTrip-AutoDeploy"})
     try:

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -17,27 +17,65 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter, useLocalSearchParams, Stack } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
-import { useTripStore } from '../src/features/trips/useTripStore';
+import { useTripStore, findMyMember } from '../src/features/trips/useTripStore';
 import { useContactsStore, FriendContact } from '../src/features/contacts/useContactsStore';
 import { useAuthStore } from '../src/features/auth/useAuthStore';
-import { extractPaymentFromScreenshot, getNativeSharedImageUri, getNativeSharedData, clearNativeSharedData, subscribeToSharedData } from '../src/services/receiptOcr';
+import { formatCurrencyAmount } from '../src/services/currency';
+import { extractPaymentFromScreenshot, getNativeSharedImageUri, getNativeSharedData, clearNativeSharedData, subscribeToSharedData, NativeSharedData } from '../src/services/receiptOcr';
+import {
+  computeRecentActivityMaps,
+  filterGroupTrips,
+  lookupFriendLastExpenseMs,
+  pickTopRecentFriends,
+  pickTopRecentTrips,
+  syncAndroidShareShortcuts,
+  getShareAvatarColor,
+} from '../src/services/shareShortcutsService';
 import { theme } from '../src/theme/colors';
 import { useTheme } from '../src/theme/useThemeStore';
+import { useResponsive } from '../src/theme/responsive';
 import BillScannerModal, { ScannedBillResult } from '../src/components/BillScannerModal';
 
 type FilterTab = 'all' | 'chats' | 'trips';
+type ShareMode = 'instant_split' | 'manual_review';
+
+interface DirectShortcutTarget {
+  kind: 'friend' | 'trip';
+  targetId: string;
+  targetName: string;
+  tripId?: string;
+  phone?: string;
+  profileId?: string;
+}
 
 export default function SharedPaymentScreen() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const { colors, isDark } = useTheme();
-  const { trips, createTrip, addMember, findOrCreateFriendSplitTrip } = useTripStore();
+  const { scaleFont } = useResponsive();
+  const primaryBtnFg = isDark ? (colors.textOnSilver || '#B5504F') : '#FFFFFF';
+  const {
+    trips,
+    expenses: storeExpenses,
+    fetchTrips,
+    loadTripDetails,
+    addExpense,
+    findOrCreateFriendSplitTrip,
+  } = useTripStore();
   const { contacts, initContacts, isLoading: contactsLoading } = useContactsStore();
   const { user, profile } = useAuthStore();
 
   const params = useLocalSearchParams<{
     imageUri?: string;
     sharedText?: string;
+    shareMode?: string;
+    shortcutId?: string;
+    targetKind?: string;
+    targetId?: string;
+    targetName?: string;
+    targetTripId?: string;
+    targetPhone?: string;
+    targetProfileId?: string;
     amount?: string;
     description?: string;
     category?: string;
@@ -75,21 +113,73 @@ export default function SharedPaymentScreen() {
   const [suggestedCategory, setSuggestedCategory] = useState<string>(params.category || 'General');
 
   // UI state
+  const [shareMode, setShareMode] = useState<ShareMode>(
+    params.shareMode === 'manual_review' ? 'manual_review' : 'instant_split'
+  );
+  const [directShortcutTarget, setDirectShortcutTarget] = useState<DirectShortcutTarget | null>(() => {
+    if ((params.targetKind === 'friend' || params.targetKind === 'trip') && params.targetId) {
+      return {
+        kind: params.targetKind,
+        targetId: params.targetId,
+        targetName: params.targetName || 'Quick Split',
+        tripId: params.targetTripId || undefined,
+        phone: params.targetPhone || undefined,
+        profileId: params.targetProfileId || undefined,
+      };
+    }
+    return null;
+  });
+  const autoDispatchedShortcutRef = useRef(false);
   const [showEditFields, setShowEditFields] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [isNavigating, setIsNavigating] = useState(false);
   const [selectedDestinationId, setSelectedDestinationId] = useState<string | null>(null);
   const [showScannerModal, setShowScannerModal] = useState(false);
+  const [tripLastExpenseAt, setTripLastExpenseAt] = useState<Record<string, number>>({});
+  const [friendLastExpenseAt, setFriendLastExpenseAt] = useState<Record<string, number>>({});
 
-  // Initialize contacts and friends list
+  // Initialize contacts, trips, and recent expense activity
   useEffect(() => {
     initContacts();
     const currentId = user?.id || profile?.id;
     if (currentId) {
       useContactsStore.getState().fetchFriendsSummary(currentId);
+      if (trips.length === 0) {
+        fetchTrips(currentId);
+      }
     }
   }, [user?.id, profile?.id]);
+
+  // Compute recent splits maps & refresh Android Direct Share shortcuts
+  useEffect(() => {
+    let cancelled = false;
+    async function loadRecentMaps() {
+      const currentId = user?.id || profile?.id;
+      const maps = await computeRecentActivityMaps({
+        trips,
+        storeExpenses,
+        userId: currentId,
+        includeRemote: true,
+      });
+      if (!cancelled) {
+        setTripLastExpenseAt(maps.tripLastExpenseAt);
+        setFriendLastExpenseAt(maps.friendLastExpenseAt);
+      }
+      if (trips.length > 0 && currentId) {
+        syncAndroidShareShortcuts({
+          trips,
+          contacts,
+          storeExpenses,
+          userId: currentId,
+        }).catch(() => {});
+      }
+    }
+    loadRecentMaps();
+    return () => {
+      cancelled = true;
+    };
+  }, [trips, contacts, storeExpenses, user?.id, profile?.id]);
 
   // Handle hardware back press gracefully
   useEffect(() => {
@@ -106,9 +196,28 @@ export default function SharedPaymentScreen() {
     return () => sub.remove();
   }, [router]);
 
+  const applyIncomingNativeMeta = useCallback((data: Partial<NativeSharedData>) => {
+    if (data.shareMode === 'manual_review' || data.shareMode === 'instant_split') {
+      setShareMode(data.shareMode);
+    }
+    if ((data.targetKind === 'friend' || data.targetKind === 'trip') && data.targetId) {
+      autoDispatchedShortcutRef.current = false;
+      setShareMode('instant_split');
+      setDirectShortcutTarget({
+        kind: data.targetKind,
+        targetId: data.targetId,
+        targetName: data.targetName || 'Quick Split',
+        tripId: data.targetTripId || undefined,
+        phone: data.targetPhone || undefined,
+        profileId: data.targetProfileId || undefined,
+      });
+    }
+  }, []);
+
   // Subscribe to shared data events if another image is shared while this screen is open
   useEffect(() => {
     const unsub = subscribeToSharedData(data => {
+      applyIncomingNativeMeta(data);
       if (data.imageUri) {
         setImageUri(data.imageUri);
         runOcrOnUri(data.imageUri, data.sharedText);
@@ -118,7 +227,7 @@ export default function SharedPaymentScreen() {
       }
     });
     return () => unsub();
-  }, []);
+  }, [applyIncomingNativeMeta]);
 
   // Check for shared image or text from Android SEND Intent or route params
   useEffect(() => {
@@ -126,8 +235,25 @@ export default function SharedPaymentScreen() {
       let currentUri = params.imageUri || null;
       let currentText = params.sharedText || null;
 
+      applyIncomingNativeMeta({
+        shareMode:
+          params.shareMode === 'manual_review' || params.shareMode === 'instant_split'
+            ? params.shareMode
+            : undefined,
+        targetKind:
+          params.targetKind === 'friend' || params.targetKind === 'trip'
+            ? params.targetKind
+            : undefined,
+        targetId: params.targetId || undefined,
+        targetName: params.targetName || undefined,
+        targetTripId: params.targetTripId || undefined,
+        targetPhone: params.targetPhone || undefined,
+        targetProfileId: params.targetProfileId || undefined,
+      });
+
       if (!currentUri && !currentText) {
         const nativeData = await getNativeSharedData();
+        applyIncomingNativeMeta(nativeData);
         if (nativeData.imageUri) currentUri = nativeData.imageUri;
         if (nativeData.sharedText) currentText = nativeData.sharedText;
         await clearNativeSharedData();
@@ -232,22 +358,26 @@ export default function SharedPaymentScreen() {
     setShowScannerModal(true);
   };
 
-  // Deduplicated group trips (excluding 1-on-1 friend splits)
-  const groupTrips = useMemo(() => {
-    const seen = new Set<string>();
-    return trips.filter(t => {
-      if (
-        t.trip_type === 'friend_split' ||
-        (t as any).is_friend_split ||
-        t.name.toLowerCase().startsWith('split with ')
-      ) {
-        return false;
-      }
-      if (seen.has(t.id)) return false;
-      seen.add(t.id);
-      return true;
-    });
-  }, [trips]);
+  // Deduplicated group trips (excluding 1-on-1 friend splits & personal space)
+  const groupTrips = useMemo(() => filterGroupTrips(trips), [trips]);
+
+  // Helper to resolve latest expense timestamp (ms) for a friend
+  const getFriendLastExpenseMs = useCallback(
+    (contact: FriendContact) => lookupFriendLastExpenseMs(contact, friendLastExpenseAt),
+    [friendLastExpenseAt]
+  );
+
+  // Top 2 latest group trips (prioritizing trips with most recent expense, fallback updated/created date)
+  const recentGroupTrips = useMemo(
+    () => pickTopRecentTrips(groupTrips, tripLastExpenseAt, 2),
+    [groupTrips, tripLastExpenseAt]
+  );
+
+  // Top 2 friends who most recently shared an expense (fallback recent chat activity)
+  const recentSharedFriends = useMemo(
+    () => pickTopRecentFriends(contacts, friendLastExpenseAt, 2),
+    [contacts, friendLastExpenseAt]
+  );
 
   // Filtered lists based on search
   const filteredContacts = useMemo(() => {
@@ -266,55 +396,24 @@ export default function SharedPaymentScreen() {
     return groupTrips.filter(t => t.name.toLowerCase().includes(q));
   }, [groupTrips, searchQuery]);
 
-  // Route to add expense for a 1-on-1 friend split
-  const handleSelectFriend = async (friend: FriendContact) => {
-    if (isNavigating) return;
-    setIsNavigating(true);
-    setSelectedDestinationId(friend.id);
+  const currentUserPhone =
+    profile?.phone_number ||
+    (user as any)?.phone ||
+    (user as any)?.user_metadata?.phone_number ||
+    null;
 
-    try {
-      // Use canonical friend split trip finder (guarantees both users share the SAME trip!)
-      const targetTrip = await findOrCreateFriendSplitTrip(friend);
-
-      if (targetTrip) {
-        const paymentDesc = description || (receiverName ? `Payment to ${receiverName}` : `Payment with ${friend.name}`);
-        router.push({
-          pathname: '/trip/[id]/add',
-          params: {
-            id: targetTrip.id,
-            prefillAmount: amountRupees,
-            prefillDescription: paymentDesc,
-            prefillReceiver: friend.name.trim(),
-            prefillCategory: suggestedCategory,
-            upiTxnId: upiTxnId,
-            paymentApp: detectedApp,
-            attachmentUri: imageUri || '',
-            fromShare: 'true',
-          },
-        });
-      }
-    } catch (e) {
-      console.log('Error routing to friend trip:', e);
-      Alert.alert('Error', 'Could not open expense screen for this friend.');
-    } finally {
-      setIsNavigating(false);
-      setSelectedDestinationId(null);
-    }
-  };
-
-  // Route to add expense for a group trip
-  const handleSelectTrip = (tripId: string) => {
-    if (isNavigating) return;
-    setIsNavigating(true);
-    setSelectedDestinationId(tripId);
-
+  const openManualExpenseForm = (opts: {
+    tripId: string;
+    paymentDesc: string;
+    prefillReceiver: string;
+  }) => {
     router.push({
       pathname: '/trip/[id]/add',
       params: {
-        id: tripId,
+        id: opts.tripId,
         prefillAmount: amountRupees,
-        prefillDescription: description || (receiverName ? `Payment to ${receiverName}` : 'UPI Payment'),
-        prefillReceiver: receiverName,
+        prefillDescription: opts.paymentDesc,
+        prefillReceiver: opts.prefillReceiver,
         prefillCategory: suggestedCategory,
         upiTxnId: upiTxnId,
         paymentApp: detectedApp,
@@ -322,10 +421,389 @@ export default function SharedPaymentScreen() {
         fromShare: 'true',
       },
     });
-    setTimeout(() => {
+  };
+
+  const navigateAfterDirectSave = (opts: {
+    tripId: string;
+    isFriendSplit: boolean;
+    friend?: FriendContact;
+  }) => {
+    if (opts.isFriendSplit) {
+      const storeMembers = useTripStore.getState().members.filter(m => m.trip_id === opts.tripId);
+      const myMem = findMyMember(storeMembers, user?.id, currentUserPhone);
+      const otherMember = myMem
+        ? storeMembers.find(m => m.id !== myMem.id)
+        : storeMembers.find(m => user?.id && m.profile_id !== user.id && m.user_id !== user.id) ||
+          storeMembers.find(m => m.role !== 'admin');
+
+      const friendDisplayName =
+        opts.friend?.name?.trim() ||
+        (otherMember?.display_name && otherMember.display_name.trim().toLowerCase() !== 'you'
+          ? otherMember.display_name
+          : null) ||
+        'Friend';
+
+      router.replace({
+        pathname: '/chat/[id]',
+        params: {
+          id: opts.tripId,
+          friendName: friendDisplayName,
+          friendPhone: otherMember?.phone_number || opts.friend?.phoneNumber || '',
+          friendId: otherMember?.id || opts.friend?.profileId || opts.friend?.id || '',
+        },
+      });
+    } else {
+      router.replace(`/trip/${opts.tripId}`);
+    }
+  };
+
+  const saveDirectEqualSplit = async (opts: {
+    tripId: string;
+    paymentDesc: string;
+    prefillReceiver: string;
+    isFriendSplit: boolean;
+    friend?: FriendContact;
+  }) => {
+    const floatAmount = parseFloat(amountRupees);
+    if (isNaN(floatAmount) || floatAmount <= 0) {
+      setShowEditFields(true);
+      Alert.alert(
+        'Enter Amount',
+        'Please enter a valid payment amount above for a direct 50/50 entry, or switch to Review & Submit.'
+      );
+      return;
+    }
+
+    const amountPaise = Math.round(floatAmount * 100);
+    await loadTripDetails(opts.tripId);
+    const tripMembers = useTripStore.getState().members.filter(m => m.trip_id === opts.tripId);
+    const activeUserId = user?.id || profile?.id || 'local_user';
+    const myMember =
+      findMyMember(tripMembers, user?.id, currentUserPhone) ||
+      tripMembers.find(m => m.role === 'admin') ||
+      tripMembers[0];
+    const participantMemberIds = Array.from(new Set(tripMembers.map(m => m.id).filter(Boolean)));
+
+    if (!myMember || participantMemberIds.length === 0) {
+      openManualExpenseForm({
+        tripId: opts.tripId,
+        paymentDesc: opts.paymentDesc,
+        prefillReceiver: opts.prefillReceiver,
+      });
+      return;
+    }
+
+    const saved = await addExpense({
+      tripId: opts.tripId,
+      paidByMemberId: myMember.id,
+      amountPaise,
+      description: opts.paymentDesc.trim() || 'Shared Payment',
+      category: suggestedCategory || 'General',
+      paymentMode: 'upi',
+      splitType: 'equal',
+      participantMemberIds,
+      upiTxnId: upiTxnId || undefined,
+      attachmentUrl: imageUri || null,
+      attachmentName: imageUri ? 'Payment Receipt' : null,
+      attachmentType: imageUri ? 'image' : null,
+      userId: activeUserId,
+    });
+
+    if (!saved) {
+      Alert.alert('Save Failed', 'Could not create direct split entry. Opening review form instead.');
+      openManualExpenseForm({
+        tripId: opts.tripId,
+        paymentDesc: opts.paymentDesc,
+        prefillReceiver: opts.prefillReceiver,
+      });
+      return;
+    }
+
+    syncAndroidShareShortcuts({
+      trips: useTripStore.getState().trips,
+      contacts: useContactsStore.getState().contacts,
+      storeExpenses: useTripStore.getState().expenses,
+      userId: activeUserId,
+    }).catch(() => {});
+
+    navigateAfterDirectSave({
+      tripId: opts.tripId,
+      isFriendSplit: opts.isFriendSplit,
+      friend: opts.friend,
+    });
+  };
+
+  // Handle selecting a friend (50/50 instant chat entry OR review form)
+  const handleSelectFriend = async (friend: FriendContact) => {
+    if (isNavigating) return;
+    setIsNavigating(true);
+    setSelectedDestinationId(friend.id);
+
+    try {
+      const targetTrip = await findOrCreateFriendSplitTrip(friend);
+      if (targetTrip) {
+        const paymentDesc =
+          description.trim() ||
+          (receiverName ? `Payment to ${receiverName}` : `Payment with ${friend.name}`);
+        if (shareMode === 'instant_split') {
+          await saveDirectEqualSplit({
+            tripId: targetTrip.id,
+            paymentDesc,
+            prefillReceiver: friend.name.trim(),
+            isFriendSplit: true,
+            friend,
+          });
+        } else {
+          openManualExpenseForm({
+            tripId: targetTrip.id,
+            paymentDesc,
+            prefillReceiver: friend.name.trim(),
+          });
+        }
+      }
+    } catch (e) {
+      console.log('Error routing to friend trip:', e);
+      Alert.alert('Error', 'Could not process expense for this friend.');
+    } finally {
       setIsNavigating(false);
       setSelectedDestinationId(null);
-    }, 500);
+    }
+  };
+
+  // Handle selecting a group trip (50/50 equal split entry OR review form)
+  const handleSelectTrip = async (tripId: string) => {
+    if (isNavigating) return;
+    setIsNavigating(true);
+    setSelectedDestinationId(tripId);
+
+    try {
+      const paymentDesc =
+        description.trim() ||
+        (receiverName ? `Payment to ${receiverName}` : 'UPI Payment');
+      if (shareMode === 'instant_split') {
+        await saveDirectEqualSplit({
+          tripId,
+          paymentDesc,
+          prefillReceiver: receiverName,
+          isFriendSplit: false,
+        });
+      } else {
+        openManualExpenseForm({
+          tripId,
+          paymentDesc,
+          prefillReceiver: receiverName,
+        });
+      }
+    } catch (e) {
+      console.log('Error routing to group trip:', e);
+      Alert.alert('Error', 'Could not process expense for this trip.');
+    } finally {
+      setIsNavigating(false);
+      setSelectedDestinationId(null);
+    }
+  };
+
+  // Execute 50/50 split directly for a friend or trip chosen via Android's Direct Share row
+  const dispatchDirectShortcutTarget = useCallback(
+    async (target: DirectShortcutTarget) => {
+      if (isNavigating) return;
+      setIsNavigating(true);
+      setSelectedDestinationId(target.targetId);
+
+      try {
+        if (target.kind === 'trip') {
+          const tripId = target.tripId || target.targetId;
+          const paymentDesc =
+            description.trim() ||
+            (receiverName ? `Payment to ${receiverName}` : 'UPI Payment');
+          await saveDirectEqualSplit({
+            tripId,
+            paymentDesc,
+            prefillReceiver: receiverName,
+            isFriendSplit: false,
+          });
+        } else {
+          const matchedContact =
+            contacts.find(c => c.id === target.targetId) || {
+              id: target.targetId,
+              name: target.targetName,
+              phoneNumber: target.phone,
+              profileId: target.profileId,
+              isRegistered: Boolean(target.profileId),
+              defaultTripId: target.tripId,
+            };
+
+          const resolvedTrip = target.tripId
+            ? trips.find(t => t.id === target.tripId) || (await findOrCreateFriendSplitTrip(matchedContact))
+            : await findOrCreateFriendSplitTrip(matchedContact);
+
+          if (resolvedTrip) {
+            const paymentDesc =
+              description.trim() ||
+              (receiverName ? `Payment to ${receiverName}` : `Payment with ${matchedContact.name}`);
+            await saveDirectEqualSplit({
+              tripId: resolvedTrip.id,
+              paymentDesc,
+              prefillReceiver: matchedContact.name.trim(),
+              isFriendSplit: true,
+              friend: matchedContact,
+            });
+          }
+        }
+      } catch (e) {
+        console.log('Error dispatching direct share target:', e);
+        Alert.alert('Error', 'Could not post direct split for this shortcut.');
+      } finally {
+        setIsNavigating(false);
+        setSelectedDestinationId(null);
+      }
+    },
+    [isNavigating, description, receiverName, contacts, trips, findOrCreateFriendSplitTrip]
+  );
+
+  // Auto-submit once OCR completes when launched via a Direct Share contact/trip shortcut
+  useEffect(() => {
+    if (!directShortcutTarget || isScanning || isNavigating || autoDispatchedShortcutRef.current) {
+      return;
+    }
+    const parsedAmt = parseFloat(amountRupees);
+    if (!isNaN(parsedAmt) && parsedAmt > 0) {
+      autoDispatchedShortcutRef.current = true;
+      dispatchDirectShortcutTarget(directShortcutTarget);
+    } else if (!imageUri && !sharedText) {
+      // Launched directly without readable amount -> let user enter amount
+      setShowEditFields(true);
+    } else if (!isScanning) {
+      // OCR finished without a valid amount
+      setShowEditFields(true);
+    }
+  }, [directShortcutTarget, isScanning, isNavigating, amountRupees, imageUri, sharedText, dispatchDirectShortcutTarget]);
+
+  const renderFriendRow = (
+    contact: FriendContact,
+    idx: number,
+    options?: { keyPrefix?: string; badgeLabel?: string; subtitle?: string }
+  ) => {
+    const isSelected = selectedDestinationId === contact.id;
+    const initials = (contact.name || '?')
+      .split(' ')
+      .map(w => w[0])
+      .join('')
+      .toUpperCase()
+      .slice(0, 2);
+    const badgeLabel =
+      options?.badgeLabel || (shareMode === 'instant_split' ? '50/50 Instant' : 'Single Split');
+    const subtitle =
+      options?.subtitle ||
+      contact.phoneNumber ||
+      (shareMode === 'instant_split' ? 'Tap for instant 50/50 chat entry' : 'Tap to review and submit');
+
+    return (
+      <TouchableOpacity
+        key={`${options?.keyPrefix || ''}${contact.id}`}
+        style={[
+          styles.itemRow,
+          idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+          isSelected && { backgroundColor: colors.primaryLight },
+        ]}
+        onPress={() => handleSelectFriend(contact)}
+        disabled={isNavigating}
+        activeOpacity={0.7}
+      >
+        <View style={[styles.avatarCircle, { backgroundColor: getShareAvatarColor(contact.name) }]}>
+          <Text style={styles.avatarInitials}>{initials}</Text>
+        </View>
+
+        <View style={styles.itemDetails}>
+          <View style={styles.itemNameRow}>
+            <Text style={[styles.itemName, { color: colors.text }]} numberOfLines={1}>
+              {contact.name}
+            </Text>
+            <View style={[styles.chatBadge, { backgroundColor: isDark ? '#1E293B' : '#F1F5F9' }]}>
+              <Text style={[styles.chatBadgeText, { color: colors.textSecondary }]}>
+                {badgeLabel}
+              </Text>
+            </View>
+          </View>
+          <Text style={[styles.itemSub, { color: colors.textSecondary }]} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        </View>
+
+        {isSelected ? (
+          <ActivityIndicator size="small" color={colors.primary} />
+        ) : (
+          <View style={[styles.sendCircle, { backgroundColor: colors.primaryLight }]}>
+            <Ionicons
+              name={shareMode === 'instant_split' ? 'flash' : 'arrow-forward'}
+              size={16}
+              color={colors.primary}
+            />
+          </View>
+        )}
+      </TouchableOpacity>
+    );
+  };
+
+  const renderTripRow = (
+    trip: (typeof groupTrips)[number],
+    idx: number,
+    options?: { keyPrefix?: string; badgeLabel?: string; subtitle?: string }
+  ) => {
+    const isSelected = selectedDestinationId === trip.id;
+    const badgeLabel =
+      options?.badgeLabel || (shareMode === 'instant_split' ? '50/50 Equal' : 'Group Trip');
+    const subtitle =
+      options?.subtitle ||
+      `${trip.description ? `${trip.description} • ` : ''}${
+        shareMode === 'instant_split' ? 'Direct equal split to trip chat' : 'Split among trip members'
+      }`;
+
+    return (
+      <TouchableOpacity
+        key={`${options?.keyPrefix || ''}${trip.id}`}
+        style={[
+          styles.itemRow,
+          idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
+          isSelected && { backgroundColor: colors.primaryLight },
+        ]}
+        onPress={() => handleSelectTrip(trip.id)}
+        disabled={isNavigating}
+        activeOpacity={0.7}
+      >
+        <View style={[styles.tripIconCircle, { backgroundColor: colors.primaryLight }]}>
+          <Ionicons name="airplane" size={20} color={colors.primary} />
+        </View>
+
+        <View style={styles.itemDetails}>
+          <View style={styles.itemNameRow}>
+            <Text style={[styles.itemName, { color: colors.text }]} numberOfLines={1}>
+              {trip.name}
+            </Text>
+            <View style={[styles.tripBadge, { backgroundColor: isDark ? '#1E293B' : '#EFF6FF' }]}>
+              <Text style={[styles.tripBadgeText, { color: colors.primary }]}>
+                {badgeLabel}
+              </Text>
+            </View>
+          </View>
+          <Text style={[styles.itemSub, { color: colors.textSecondary }]} numberOfLines={1}>
+            {subtitle}
+          </Text>
+        </View>
+
+        {isSelected ? (
+          <ActivityIndicator size="small" color={colors.primary} />
+        ) : (
+          <View style={[styles.sendCircle, { backgroundColor: colors.primaryLight }]}>
+            <Ionicons
+              name={shareMode === 'instant_split' ? 'flash' : 'arrow-forward'}
+              size={16}
+              color={colors.primary}
+            />
+          </View>
+        )}
+      </TouchableOpacity>
+    );
   };
 
   const getAppBadgeColor = (app: string) => {
@@ -409,7 +887,12 @@ export default function SharedPaymentScreen() {
         style={[styles.container, { backgroundColor: colors.background }]}
         contentContainerStyle={[
           styles.content,
-          { paddingBottom: Math.max(insets.bottom, 24) + 60 },
+          {
+            maxWidth: 840,
+            width: '100%',
+            alignSelf: 'center',
+            paddingBottom: Math.max(insets.bottom, 24) + 60,
+          },
         ]}
         keyboardShouldPersistTaps="handled"
       >
@@ -468,8 +951,15 @@ export default function SharedPaymentScreen() {
                     </TouchableOpacity>
                   </View>
 
-                  <Text style={[styles.detectedAmount, { color: colors.text }]}>
-                    {amountRupees ? `₹${amountRupees}` : '₹ --'}
+                  <Text
+                    style={[styles.detectedAmount, { color: colors.text, fontSize: scaleFont(28) }]}
+                    numberOfLines={1}
+                    adjustsFontSizeToFit
+                    minimumFontScale={0.72}
+                  >
+                    {amountRupees && !isNaN(parseFloat(amountRupees))
+                      ? formatCurrencyAmount(Math.round(parseFloat(amountRupees) * 100), 'INR')
+                      : '₹ --'}
                   </Text>
 
                   {effectiveAltAmount ? (
@@ -639,13 +1129,161 @@ export default function SharedPaymentScreen() {
           )}
         </View>
 
+        {/* DIRECT SHARE TARGET QUICK CONFIRM BANNER (shown if launched from OS Share Shortcut and awaiting amount) */}
+        {directShortcutTarget && (
+          <View
+            style={[
+              styles.directBannerCard,
+              { backgroundColor: colors.card, borderColor: colors.primary },
+            ]}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.directBannerTitle, { color: colors.text }]} numberOfLines={1}>
+                Quick 50/50 to {directShortcutTarget.targetName}
+              </Text>
+              <Text style={[styles.directBannerSub, { color: colors.textSecondary }]}>
+                {isScanning
+                  ? 'Reading amount from screenshot...'
+                  : 'Enter or confirm the amount above, then tap Send'}
+              </Text>
+            </View>
+            <TouchableOpacity
+              style={[styles.directBannerBtn, { backgroundColor: colors.primary }]}
+              onPress={() => dispatchDirectShortcutTarget(directShortcutTarget)}
+              disabled={isNavigating || isScanning}
+              activeOpacity={0.85}
+            >
+              {isNavigating ? (
+                <ActivityIndicator size="small" color={primaryBtnFg} />
+              ) : (
+                <Text style={[styles.directBannerBtnText, { color: primaryBtnFg }]}>
+                  Send 50/50
+                </Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* SHARE OPTION SELECTOR (50/50 DIRECT ENTRY vs MANUAL REVIEW) */}
+        <View
+          style={[
+            styles.shareModeCard,
+            { backgroundColor: colors.card, borderColor: colors.border },
+          ]}
+        >
+          <View style={styles.shareModeHeader}>
+            <Ionicons name="options-outline" size={16} color={colors.primary} />
+            <Text style={[styles.shareModeHeading, { color: colors.text }]}>
+              Choose How to Split
+            </Text>
+          </View>
+
+          <View style={styles.shareModeRow}>
+            <TouchableOpacity
+              style={[
+                styles.shareModeOption,
+                {
+                  backgroundColor:
+                    shareMode === 'instant_split' ? colors.primary : colors.inputBackground,
+                  borderColor:
+                    shareMode === 'instant_split' ? colors.primary : colors.border,
+                },
+              ]}
+              onPress={() => setShareMode('instant_split')}
+              activeOpacity={0.8}
+            >
+              <View style={styles.shareModeOptionTop}>
+                <Ionicons
+                  name="flash"
+                  size={16}
+                  color={shareMode === 'instant_split' ? primaryBtnFg : colors.primary}
+                />
+                <Text
+                  style={[
+                    styles.shareModeTitle,
+                    { color: shareMode === 'instant_split' ? primaryBtnFg : colors.text },
+                  ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.76}
+                >
+                  50/50 Direct
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.shareModeDesc,
+                  {
+                    color:
+                      shareMode === 'instant_split'
+                        ? primaryBtnFg
+                        : colors.textSecondary,
+                    opacity: shareMode === 'instant_split' ? 0.9 : 1,
+                  },
+                ]}
+              >
+                Tap a friend or trip to post equal split straight to chat
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              style={[
+                styles.shareModeOption,
+                {
+                  backgroundColor:
+                    shareMode === 'manual_review' ? colors.primary : colors.inputBackground,
+                  borderColor:
+                    shareMode === 'manual_review' ? colors.primary : colors.border,
+                },
+              ]}
+              onPress={() => setShareMode('manual_review')}
+              activeOpacity={0.8}
+            >
+              <View style={styles.shareModeOptionTop}>
+                <Ionicons
+                  name="create-outline"
+                  size={16}
+                  color={shareMode === 'manual_review' ? primaryBtnFg : colors.primary}
+                />
+                <Text
+                  style={[
+                    styles.shareModeTitle,
+                    { color: shareMode === 'manual_review' ? primaryBtnFg : colors.text },
+                  ]}
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.76}
+                >
+                  Review & Submit
+                </Text>
+              </View>
+              <Text
+                style={[
+                  styles.shareModeDesc,
+                  {
+                    color:
+                      shareMode === 'manual_review'
+                        ? primaryBtnFg
+                        : colors.textSecondary,
+                    opacity: shareMode === 'manual_review' ? 0.9 : 1,
+                  },
+                ]}
+              >
+                Open full expense form to edit details and submit manually
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </View>
+
         {/* SECTION HEADER: DESTINATION PICKER */}
         <View style={styles.destinationHeader}>
           <Text style={[styles.destinationTitle, { color: colors.text }]}>
             Send / Link Expense To
           </Text>
           <Text style={[styles.destinationSubtitle, { color: colors.textSecondary }]}>
-            Select a contact chat for 1-on-1 split or a group trip
+            {shareMode === 'instant_split'
+              ? 'Tap any friend or trip to create a 50/50 split entry directly in chat'
+              : 'Select a contact or group trip to review details & submit manually'}
           </Text>
         </View>
 
@@ -686,7 +1324,7 @@ export default function SharedPaymentScreen() {
             <Text
               style={[
                 styles.filterChipText,
-                { color: activeTab === 'all' ? (colors.textOnSilver || '#B5504F') : colors.text },
+                { color: activeTab === 'all' ? primaryBtnFg : colors.text },
               ]}
             >
               All Destinations
@@ -706,12 +1344,12 @@ export default function SharedPaymentScreen() {
             <Ionicons
               name="chatbubble-ellipses"
               size={14}
-              color={activeTab === 'chats' ? (colors.textOnSilver || '#B5504F') : colors.primary}
+              color={activeTab === 'chats' ? primaryBtnFg : colors.primary}
             />
             <Text
               style={[
                 styles.filterChipText,
-                { color: activeTab === 'chats' ? (colors.textOnSilver || '#B5504F') : colors.text },
+                { color: activeTab === 'chats' ? primaryBtnFg : colors.text },
               ]}
             >
               Recent Chats ({filteredContacts.length})
@@ -731,18 +1369,69 @@ export default function SharedPaymentScreen() {
             <Ionicons
               name="people"
               size={14}
-              color={activeTab === 'trips' ? (colors.textOnSilver || '#B5504F') : colors.primary}
+              color={activeTab === 'trips' ? primaryBtnFg : colors.primary}
             />
             <Text
               style={[
                 styles.filterChipText,
-                { color: activeTab === 'trips' ? (colors.textOnSilver || '#B5504F') : colors.text },
+                { color: activeTab === 'trips' ? primaryBtnFg : colors.text },
               ]}
             >
               Trips ({filteredTrips.length})
             </Text>
           </TouchableOpacity>
         </View>
+
+        {/* QUICK PICKS: RECENT SPLITS (2 LATEST TRIPS + 2 LAST EXPENSE FRIENDS) */}
+        {!searchQuery.trim() &&
+          ((activeTab !== 'trips' && recentSharedFriends.length > 0) ||
+            (activeTab !== 'chats' && recentGroupTrips.length > 0)) && (
+            <View style={[styles.listSection, { marginBottom: 18 }]}>
+              <View style={styles.sectionTitleRow}>
+                <Ionicons name="time-outline" size={18} color={colors.primary} />
+                <Text style={[styles.sectionTitleText, { color: colors.text }]}>
+                  Recent Splits
+                </Text>
+              </View>
+
+              {activeTab !== 'trips' && recentSharedFriends.length > 0 && (
+                <View style={{ marginBottom: activeTab !== 'chats' && recentGroupTrips.length > 0 ? 12 : 0 }}>
+                  <Text style={[styles.recentSubLabel, { color: colors.textSecondary }]}>
+                    Last Expense Shared Friends
+                  </Text>
+                  <View style={[styles.cardGroup, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    {recentSharedFriends.map((contact, idx) =>
+                      renderFriendRow(contact, idx, {
+                        keyPrefix: 'recent_friend_',
+                        badgeLabel: shareMode === 'instant_split' ? '50/50 Instant' : 'Review',
+                        subtitle:
+                          getFriendLastExpenseMs(contact) > 0
+                            ? 'Recently shared expense'
+                            : contact.phoneNumber || 'Recent contact',
+                      })
+                    )}
+                  </View>
+                </View>
+              )}
+
+              {activeTab !== 'chats' && recentGroupTrips.length > 0 && (
+                <View>
+                  <Text style={[styles.recentSubLabel, { color: colors.textSecondary }]}>
+                    Latest Trips
+                  </Text>
+                  <View style={[styles.cardGroup, { backgroundColor: colors.card, borderColor: colors.border }]}>
+                    {recentGroupTrips.map((trip, idx) =>
+                      renderTripRow(trip, idx, {
+                        keyPrefix: 'recent_trip_',
+                        badgeLabel: shareMode === 'instant_split' ? 'Equal Split' : 'Review',
+                        subtitle: `${trip.description ? `${trip.description} • ` : ''}Latest group trip`,
+                      })
+                    )}
+                  </View>
+                </View>
+              )}
+            </View>
+          )}
 
         {/* SECTION 1: RECENT INDIVIDUAL SPLITS / CHATS */}
         {(activeTab === 'all' || activeTab === 'chats') && (
@@ -763,60 +1452,7 @@ export default function SharedPaymentScreen() {
               </View>
             ) : (
               <View style={[styles.cardGroup, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                {filteredContacts.map((contact, idx) => {
-                  const isSelected = selectedDestinationId === contact.id;
-                  const initials = (contact.name || '?')
-                    .split(' ')
-                    .map(w => w[0])
-                    .join('')
-                    .toUpperCase()
-                    .slice(0, 2);
-
-                  return (
-                    <TouchableOpacity
-                      key={contact.id}
-                      style={[
-                        styles.itemRow,
-                        idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-                        isSelected && { backgroundColor: colors.primaryLight },
-                      ]}
-                      onPress={() => handleSelectFriend(contact)}
-                      disabled={isNavigating}
-                      activeOpacity={0.7}
-                    >
-                      {/* Avatar */}
-                      <View style={[styles.avatarCircle, { backgroundColor: getAvatarColor(contact.name) }]}>
-                        <Text style={styles.avatarInitials}>{initials}</Text>
-                      </View>
-
-                      {/* Info */}
-                      <View style={styles.itemDetails}>
-                        <View style={styles.itemNameRow}>
-                          <Text style={[styles.itemName, { color: colors.text }]} numberOfLines={1}>
-                            {contact.name}
-                          </Text>
-                          <View style={[styles.chatBadge, { backgroundColor: isDark ? '#1E293B' : '#F1F5F9' }]}>
-                            <Text style={[styles.chatBadgeText, { color: colors.textSecondary }]}>
-                              Single Split
-                            </Text>
-                          </View>
-                        </View>
-                        <Text style={[styles.itemSub, { color: colors.textSecondary }]} numberOfLines={1}>
-                          {contact.phoneNumber || 'Tap to link and split 50/50'}
-                        </Text>
-                      </View>
-
-                      {/* Trailing arrow / spinner */}
-                      {isSelected ? (
-                        <ActivityIndicator size="small" color={colors.primary} />
-                      ) : (
-                        <View style={[styles.sendCircle, { backgroundColor: colors.primaryLight }]}>
-                          <Ionicons name="arrow-forward" size={16} color={colors.primary} />
-                        </View>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
+                {filteredContacts.map((contact, idx) => renderFriendRow(contact, idx))}
               </View>
             )}
           </View>
@@ -841,53 +1477,7 @@ export default function SharedPaymentScreen() {
               </View>
             ) : (
               <View style={[styles.cardGroup, { backgroundColor: colors.card, borderColor: colors.border }]}>
-                {filteredTrips.map((trip, idx) => {
-                  const isSelected = selectedDestinationId === trip.id;
-                  return (
-                    <TouchableOpacity
-                      key={trip.id}
-                      style={[
-                        styles.itemRow,
-                        idx > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-                        isSelected && { backgroundColor: colors.primaryLight },
-                      ]}
-                      onPress={() => handleSelectTrip(trip.id)}
-                      disabled={isNavigating}
-                      activeOpacity={0.7}
-                    >
-                      {/* Trip Icon */}
-                      <View style={[styles.tripIconCircle, { backgroundColor: colors.primaryLight }]}>
-                        <Ionicons name="airplane" size={20} color={colors.primary} />
-                      </View>
-
-                      {/* Info */}
-                      <View style={styles.itemDetails}>
-                        <View style={styles.itemNameRow}>
-                          <Text style={[styles.itemName, { color: colors.text }]} numberOfLines={1}>
-                            {trip.name}
-                          </Text>
-                          <View style={[styles.tripBadge, { backgroundColor: isDark ? '#1E293B' : '#EFF6FF' }]}>
-                            <Text style={[styles.tripBadgeText, { color: colors.primary }]}>
-                              Group Trip
-                            </Text>
-                          </View>
-                        </View>
-                        <Text style={[styles.itemSub, { color: colors.textSecondary }]} numberOfLines={1}>
-                          {trip.description ? `${trip.description} • ` : ''}Split among trip members
-                        </Text>
-                      </View>
-
-                      {/* Trailing arrow / spinner */}
-                      {isSelected ? (
-                        <ActivityIndicator size="small" color={colors.primary} />
-                      ) : (
-                        <View style={[styles.sendCircle, { backgroundColor: colors.primaryLight }]}>
-                          <Ionicons name="arrow-forward" size={16} color={colors.primary} />
-                        </View>
-                      )}
-                    </TouchableOpacity>
-                  );
-                })}
+                {filteredTrips.map((trip, idx) => renderTripRow(trip, idx))}
               </View>
             )}
           </View>
@@ -925,25 +1515,6 @@ export default function SharedPaymentScreen() {
       />
     </KeyboardAvoidingView>
   );
-}
-
-// Generate consistent avatar colors
-function getAvatarColor(name: string): string {
-  const palette = [
-    '#6366F1',
-    '#EC4899',
-    '#10B981',
-    '#F59E0B',
-    '#8B5CF6',
-    '#3B82F6',
-    '#14B8A6',
-    '#F97316',
-  ];
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) {
-    hash = name.charCodeAt(i) + ((hash << 5) - hash);
-  }
-  return palette[Math.abs(hash) % palette.length];
 }
 
 const styles = StyleSheet.create({
@@ -1005,6 +1576,8 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: 6,
     marginBottom: 4,
   },
   appBadge: {
@@ -1091,6 +1664,85 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     fontSize: 14,
   },
+  directBannerCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1.5,
+    marginBottom: 14,
+  },
+  directBannerTitle: {
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  directBannerSub: {
+    fontSize: 12,
+    marginTop: 2,
+  },
+  directBannerBtn: {
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  directBannerBtnText: {
+    fontSize: 13,
+    fontWeight: '700',
+  },
+  shareModeCard: {
+    borderRadius: 16,
+    padding: 14,
+    borderWidth: 1,
+    marginBottom: 18,
+  },
+  shareModeHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    marginBottom: 10,
+  },
+  shareModeHeading: {
+    fontSize: 13,
+    fontWeight: '700',
+    textTransform: 'uppercase',
+    letterSpacing: 0.4,
+  },
+  shareModeRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 10,
+  },
+  shareModeOption: {
+    flex: 1,
+    minWidth: 135,
+    borderRadius: 12,
+    borderWidth: 1,
+    padding: 10,
+  },
+  shareModeOptionTop: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    marginBottom: 4,
+  },
+  shareModeTitle: {
+    fontSize: 13,
+    fontWeight: '700',
+    flex: 1,
+  },
+  shareModeDesc: {
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  recentSubLabel: {
+    fontSize: 12,
+    fontWeight: '600',
+    marginBottom: 6,
+    marginLeft: 2,
+  },
   destinationHeader: {
     marginBottom: 12,
   },
@@ -1119,6 +1771,7 @@ const styles = StyleSheet.create({
   },
   filterChipsRow: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     gap: 8,
     marginBottom: 16,
   },

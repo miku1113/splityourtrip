@@ -821,9 +821,23 @@ export default function FriendsScreen() {
                 </View>
 
                 <View style={styles.youInfo}>
-                  <Text style={[styles.youTitle, { color: colors.text }]} numberOfLines={1}>
-                    Personal Expenses
-                  </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <Text style={[styles.youTitle, { color: colors.text, flexShrink: 1 }]} numberOfLines={1}>
+                      Personal Expenses
+                    </Text>
+                    <View
+                      style={{
+                        backgroundColor: colors.successBg,
+                        paddingHorizontal: 7,
+                        paddingVertical: 2,
+                        borderRadius: 999,
+                      }}
+                    >
+                      <Text style={{ fontSize: 10, fontWeight: '800', color: colors.success }}>
+                        You
+                      </Text>
+                    </View>
+                  </View>
                   <Text style={[styles.youSub, { color: colors.textSecondary }]} numberOfLines={1}>
                     {personalExpensesCount > 0
                       ? `${personalExpensesCount} personal expense${personalExpensesCount > 1 ? 's' : ''}`

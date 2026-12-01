@@ -103,6 +103,24 @@ def enableProguardInReleaseBuilds = (findProperty('android.enableProguardInRelea
  */
 def jscFlavor = 'org.webkit:android-jsc:+'
 
+import groovy.json.JsonSlurper
+
+def getAppVersionInfo() {
+    def inputFile = new File(rootDir, "../app.json")
+    if (inputFile.exists()) {
+        try {
+            def parsed = new JsonSlurper().parseText(inputFile.text)
+            return [
+                versionName: (parsed.expo?.version ?: "1.0.80") as String,
+                versionCode: (parsed.expo?.android?.versionCode ?: 80) as Integer
+            ]
+        } catch (Exception ignored) {}
+    }
+    return [versionName: "1.0.80", versionCode: 80]
+}
+
+def appVersionInfo = getAppVersionInfo()
+
 android {
     ndkVersion rootProject.ext.ndkVersion
 
@@ -114,8 +132,8 @@ android {
         applicationId 'com.splityourtrip'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 78
-        versionName "1.0.78"
+        versionCode appVersionInfo.versionCode
+        versionName appVersionInfo.versionName
     }
     signingConfigs {
         debug {
@@ -208,6 +226,13 @@ dependencies {
 
     // Google ML Kit On-Device Text Recognition (ultra-fast < 200ms OCR)
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // AndroidX Core KTX for ShortcutManagerCompat (Direct Share targets)
+    implementation("androidx.core:core-ktx:1.12.0")
+
+    // Google Play Core In-App Updates API (Official Native Play Store Update Drawer)
+    implementation("com.google.android.play:app-update:2.1.0")
+    implementation("com.google.android.play:app-update-ktx:2.1.0")
 }
 
 if (rnVersion < versionToNumber(0, 75, 0)) {
